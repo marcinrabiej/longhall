@@ -786,7 +786,9 @@ export class CodexAdapter extends EventEmitter {
     await srv.respond(a.rpcId, result);
     this.approvals.delete(queueId);
     this.ev(a.threadId, `approval answered in the panel: ${decision === 'allow' ? 'allowed' : decision === 'allow_always' ? 'allowed for the session' : 'denied'}`);
-    this.deps.queue.settle(queueId, decision, 'cli', result);
+    // 0.26.8: the runtime may report the request resolved while the answer is on its way (it then left the queue
+    // already) - the answer went through, so this is not an error (seen as "no pending request" on slower machines)
+    if (this.deps.queue.list().some(q => q.id === queueId)) this.deps.queue.settle(queueId, decision, 'cli', result);
     this.setLive(a.threadId, { flags: [] });
     this.touch(a.profile);
     return { ok: true, id: queueId, output: result };

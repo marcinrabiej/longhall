@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.26.8
+
+- Codex: answering an approval no longer fails with "no pending request" when the app-server reports the request resolved while the answer is on its way (the answer had gone through; seen on slower machines).
+- CI: tests independent of the date and of the machine (the Codex limits test read today's 30-day window and the profiles of the machine running it; a git status check relied on the developer's global ignore of `.claude/settings.local.json`). The server suite runs on Linux only, where the hub runs; the agent still runs on Linux and macOS.
+- CONTRIBUTING.md: the release policy (weekly on Monday, security and serious fixes at once; tag, GitHub Release and the build on longhall.ai).
+
 ## 0.26.7
 
 Fixes from the security review before the repository goes public (4.12.2026).

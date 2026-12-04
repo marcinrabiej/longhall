@@ -47,6 +47,14 @@ Keep configuration in `~/.config/longhall/` and runtime data in `~/.local/state/
 
 Before submitting, inspect `git diff --cached`, including filenames. `.gitignore` protects untracked files only and is not a secret scanner. Do not attach raw Playwright traces or logs without reviewing them. Report vulnerabilities using [SECURITY.md](SECURITY.md), rather than a normal issue.
 
+## Releases
+
+- The maintainer releases Longhall from `main`. Every release has a version `X.Y.Z` (before 1.0 a minor version may change interfaces), a `vX.Y.Z` tag, a GitHub Release with its CHANGELOG section, and the same build on longhall.ai, where `longhall update` and new installs pick it up.
+- Regular releases: once a week, on Monday (Central European Time), with everything merged to `main` and green in CI by then.
+- Fixes for security issues and serious bugs are released as soon as they are ready, outside the weekly rhythm.
+- A pull request is merged after a maintainer's review with CI green, and ships with the next release. Add a line for it under `## Unreleased` in CHANGELOG.md.
+- Work on a branch of your fork and open the pull request to `main`; there are no release branches for contributors.
+
 ## Licensing and conduct
 
 Contributions are made under the project's [Apache 2.0 license](LICENSE). Retain third-party notices when bringing in code or assets. Participate according to the [Code of Conduct](CODE_OF_CONDUCT.md).

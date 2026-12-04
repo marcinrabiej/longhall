@@ -18,7 +18,10 @@ after(async () => { await P?.teardown(); });
 const lib = (fresh = false) => P.J(`/api/armory/library${fresh ? '?fresh=1' : ''}`);
 const role = (l: any, name: string) => l.sections.find((s: any) => s.id === 'me').roles.find((r: any) => r.name === name);
 const skill = (l: any, name: string) => l.sections.find((s: any) => s.id === 'me').skills.find((s: any) => s.name === name);
-const statusOf = (dir: string) => git(dir, 'status', '--porcelain', '--untracked-files=all').trim();
+// the same on every machine: no global excludes file of the machine running the test. A project's
+// .claude/settings.local.json (team settings from the armory) is personal and kept out of git by Claude Code's own
+// global ignore, so it is not counted here (on CI there is no global ignore; on a developer's machine there is)
+const statusOf = (dir: string) => git(dir, '-c', 'core.excludesFile=/dev/null', 'status', '--porcelain', '--untracked-files=all').split('\n').filter(l => l.trim() && !l.endsWith('.claude/settings.local.json')).join('\n').trim();
 const err = async (path: string, body?: any) => { const r = await P.req(path, body); assert.ok(r.status >= 400, JSON.stringify(r.j).slice(0, 300)); return { status: r.status, code: r.j?.error?.code, message: r.j?.error?.message, data: r.j?.error?.data }; };
 const APP = pidOf('app'), WEB = pidOf('web');
 

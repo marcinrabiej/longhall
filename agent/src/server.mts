@@ -43,7 +43,7 @@ import { PROBE_PREFIX } from './limits/tui.mjs';
 import { CallLog, watchLoop } from './calls.mjs';
 import { ensureClaudePrefs, DEFAULT_CLAUDE_PREFS } from './claudeprefs.mjs';
 
-export const AGENT_VERSION = '0.26.7';
+export const AGENT_VERSION = '0.26.8';
 /**
  * Agent protocol version. 1 = 0.9.x (sessions, permissions, routines, usage); 2 = 0.10.0 adds the armory methods
  * (inventory.get, armory.*); 3 = 0.11.0 adds the Codex tool adapter (codex.* methods, `tools` in sessions.list,

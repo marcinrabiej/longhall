@@ -10,6 +10,7 @@ import { writeCodexHome, DESKTOP_ID, SUB_ID, CLI_ID } from './codex-fixtures.mjs
 
 const root = mkdtempSync(join(tmpdir(), 'longhall-codex-agent-'));
 process.env.LONGHALL_STATE_DIR = join(root, 'state');
+process.env.LONGHALL_CONFIG_DIR = join(root, 'config'); // no profiles of the machine running the test
 process.env.LONGHALL_SOCK = join(root, 'state', 'agent.sock');
 process.env.CLAUDE_CONFIG_DIR = join(root, 'claude');
 process.env.FAKE_CODEX_LOG = join(root, 'fake.log');
@@ -98,7 +99,11 @@ test('sessions.create with tool codex, approval through permissions.respond, cod
   const rep = await call('codex.usage', { days: 7 });
   assert.ok(rep.threads.length >= 1);
   // plan limits (0.13.0): the live account read and the rollout token_count readings as generic readings
+  // the rollout fixture is dated 2026-11-02 and readings look back at most 30 days: read as of a fixed day after it,
+  // so the test does not depend on today's date
+  (a as any).limits.now = () => Date.parse('2026-11-10T12:00:00Z');
   const lr = await call('limits.readings', { days: 30 });
+  (a as any).limits.now = Date.now;
   const cx = lr.readings.filter((x: any) => x.provider === 'openai');
   assert.ok(cx.some((x: any) => x.source.kind === 'codex-appserver' && x.limitId === 'openai:codex:primary' && x.usedPct >= 42 && x.account), 'app-server reading with the hashed account');
   assert.ok(cx.some((x: any) => x.source.kind === 'codex-rollout' && x.usedPct === 75 && x.source.sessionId === DESKTOP_ID), 'rollout reading with its thread');

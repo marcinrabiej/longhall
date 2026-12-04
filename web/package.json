@@ -1,6 +1,6 @@
 {
   "name": "longhall-web",
-  "version": "0.26.7",
+  "version": "0.26.8",
   "license": "Apache-2.0",
   "private": true,
   "description": "Longhall web panel (React + TypeScript + Vite)",

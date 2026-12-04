@@ -34,7 +34,7 @@ const work = mkdtempSync(join(tmpdir(), 'longhall-steps-cwd-'));
 
 test('feature routine-steps and version 0.15.4', () => {
   assert.ok(FEATURES.includes('routine-steps') && FEATURES.includes('routine-sessions'));
-  assert.equal(AGENT_VERSION, '0.26.7');
+  assert.equal(AGENT_VERSION, '0.26.8');
 });
 
 test('step params: the routine marker is required, command and timeout bounded, environment validated', () => {

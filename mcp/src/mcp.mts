@@ -6,7 +6,7 @@ import { LonghallClient, configFromEnv } from './client.mjs';
 import { TOOLS, INSTRUCTIONS, handleTool } from './tools.mjs';
 import { WORKER_TOOLS, WORKER_INSTRUCTIONS, handleWorkerTool } from './worker.mjs';
 
-export const VERSION = '0.26.7';
+export const VERSION = '0.26.8';
 
 const client = new LonghallClient(configFromEnv());
 // 0.16.17: LONGHALL_MCP_PROFILE=worker - the team MCP of a session Longhall started (its own session-bound token)

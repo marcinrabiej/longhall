@@ -215,5 +215,5 @@ test('an idle session without a dialog changes live right away and drops an olde
 
 test('feature set-queue and version 0.15.4', () => {
   assert.ok(FEATURES.includes('set-queue'));
-  assert.equal(AGENT_VERSION, '0.26.7');
+  assert.equal(AGENT_VERSION, '0.26.8');
 });

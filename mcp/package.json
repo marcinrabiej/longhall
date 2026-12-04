@@ -1,6 +1,6 @@
 {
   "name": "longhall-mcp",
-  "version": "0.26.7",
+  "version": "0.26.8",
   "license": "Apache-2.0",
   "private": true,
   "description": "Longhall MCP server for a dispatcher session (sessions, order board, roles, usage, read-only permission requests) via the longhall-server HTTP API with a service token",

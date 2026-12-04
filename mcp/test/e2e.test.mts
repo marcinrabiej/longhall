@@ -24,7 +24,7 @@ after(async () => { await client?.close(); await fake?.close(); });
 
 test('stdio: longhall server 0.15.4 with instructions and exactly seven tools', async () => {
   const v = client.getServerVersion();
-  assert.deepEqual([v?.name, v?.version], ['longhall', '0.26.7']);
+  assert.deepEqual([v?.name, v?.version], ['longhall', '0.26.8']);
   assert.match(client.getInstructions() || '', /Waiting for you/);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(t => t.name).sort(), ['armory', 'orders', 'permissions', 'roles', 'routines', 'sessions', 'usage']);

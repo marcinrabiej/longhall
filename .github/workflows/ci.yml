@@ -23,11 +23,11 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         package: [collector, agent, server, mcp, web]
+        # the agent also runs on macOS (the Mac agent); the hub runs on Linux, so the server is tested there only
+        # (on macOS runners its suite did not fit the time limit)
         include:
           - os: macos-latest
             package: agent
-          - os: macos-latest
-            package: server
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
