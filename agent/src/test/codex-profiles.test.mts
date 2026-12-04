@@ -126,6 +126,9 @@ test('approvals with the same request id on two profiles are answered through th
     await a.answer(qd.id, 'allow');
     await until(() => calls(codexHome).some(l => l.method === 'approval-response'));
     assert.equal(calls(codexHome).find(l => l.method === 'approval-response').result.decision, 'accept');
+    // both answered turns end first: a message sent while one is still active would steer it, and on a slow machine
+    // that turn can end in between ("no matching active turn")
+    await until(() => a.live.get(b.sessionId)?.status === 'idle' && a.live.get(d.sessionId)?.status === 'idle');
     // the profile's server stops: only its approvals and threads are dropped
     await a.send(a.get(b.sessionId)!, { text: 'APPROVAL again' });
     await a.send(a.get(d.sessionId)!, { text: 'APPROVAL again' });

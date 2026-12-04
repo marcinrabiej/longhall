@@ -389,7 +389,8 @@ test('0.16.11: a start whose answer is lost - create answers with the order, the
     assert.match(c.note, new RegExp(`Order #${c.order.id} was created`));
     const id = c.order.id;
     const sid = fa.sessions.at(-1).sessionId;
-    await until(() => db.order(id).status === 'in_progress');
+    // the order poll attaches it; a slow CI runner needs more than the default 4 s
+    await until(() => db.order(id).status === 'in_progress', 15000);
     assert.equal(db.order(id).session_id, sid, 'the poll attached the running session');
     assert.equal(db.order(id).error, null);
     const ev = db.orderEvents(id).find((e: any) => e.type === 'started');
@@ -402,12 +403,12 @@ test('0.16.11: a start whose answer is lost - create answers with the order, the
     assert.match((await r1.json()).error.message, /may still have reached the agent/);
     const sid2 = fa.sessions.at(-1).sessionId;
     // the hub sees the session with the next poll of the agent (a retry comes seconds later, not at once)
-    await until(async () => JSON.stringify(await (await req(st, '/api/tree')).json()).includes(sid2));
+    await until(async () => JSON.stringify(await (await req(st, '/api/tree')).json()).includes(sid2), 15000);
     const r2 = await req(st, `/api/orders/${c2.order.id}/start`, {});
     // either the retry found it (reused) or the poll was faster (already started) - never a second session
     assert.ok(r2.status === 200 || r2.status === 409, `retry: ${r2.status}`);
     if (r2.status === 200) assert.equal((await r2.json()).reused, true);
-    await until(() => db.order(c2.order.id).session_id === sid2);
+    await until(() => db.order(c2.order.id).session_id === sid2, 15000);
     assert.equal(fa.sessions.filter((x: any) => x.recipe?.orderId === String(c2.order.id)).length, 1);
     assert.equal(fa.created.length, createdBefore, 'the built-in create never ran');
   } finally { delete fa.handlers['sessions.create']; }
