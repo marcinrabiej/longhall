@@ -1,9 +1,12 @@
 name: CI
 
 on:
+  # documentation-only changes (Markdown and docs/) do not run the test suite
   push:
     branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**/*.md', 'docs/**']
   workflow_dispatch:
 
 permissions:

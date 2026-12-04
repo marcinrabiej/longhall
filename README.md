@@ -1,12 +1,33 @@
-# Longhall
+<p align="center"><img src="docs/assets/mark.svg" width="72" height="72" alt="Longhall logo"></p>
 
-Run AI coding sessions across your machines from one self-hosted control panel. Longhall brings Claude Code, OpenAI Codex and Antigravity CLI sessions together with an order board, scheduled routines, usage tracking and shared tool configuration.
+<h1 align="center">Longhall</h1>
 
-**Why Longhall?** When work spans a laptop, a development machine and a server, terminal tabs stop being a useful overview. Longhall lets you find the session that needs attention, read its conversation, answer a permission request and follow a task through to its report. Its **armory** keeps rules, skills and MCP configuration consistent across enrolled tools and machines.
+<p align="center"><b>All your agents. One panel.</b><br>Your agents work in Longhall. Jarl runs the hall. You make the calls.</p>
+
+<p align="center"><a href="https://longhall.ai">longhall.ai</a> · <a href="https://longhall.ai/guide.html">Field guide</a> · <a href="#quick-start">Quick start</a> · <a href="CONTRIBUTING.md">Contributing</a> · <a href="SECURITY.md">Security</a></p>
+
+<p align="center"><a href="https://github.com/marcinrabiej/longhall/actions/workflows/ci.yml"><img src="https://github.com/marcinrabiej/longhall/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-d9ae74" alt="License: Apache 2.0"></a></p>
+
+![The Longhall panel: eleven sessions on three computers in one view. Screens show demo data.](docs/assets/overview.webp)
+
+Longhall is a free, self-hosted control panel for AI coding agents. It shows every Claude Code, Codex and Antigravity session on all your computers in one browser tab and on your phone.
+
+```bash
+curl -fsSL https://longhall.ai/install.sh | bash
+```
+
+## One hall. Six reasons to stay.
+
+Inspired by the great halls of Norse stories: one roof, one fire, and a seat at the table for every tool.
+
+- **The armory: teach it once, every tool knows.** Your skills, rules and MCP servers live in one shared armory, and Longhall delivers them to Claude Code, Codex and Antigravity on every computer. *The dwarf smiths forged Mjolnir once. Thor carried it into every fight.*
+- **The high seat: every question in one list.** When an agent asks you something or needs a permission, the request waits in one place and you answer it with a click. *In a Norse hall, the high seat belonged to the one who decides.*
+- **The ravens: keep going from your phone.** The Android app shows your sessions and lets you answer and send messages while the work keeps running on your computers. *Odin’s ravens, Huginn and Muninn, fly out every day and come back with the news.*
+- **The mead: see your limits before you hit them.** The plan limits of every account you use, for Claude, ChatGPT and Google, sit side by side with the time each one resets. *In Valhalla the mead never runs out. Your plan is not Valhalla.*
+- **The night watch: work that starts on its own.** Put a nightly test run or a Monday review on a schedule, and Longhall starts the session on time and skips the run when your plan is nearly used up. *Heimdall, the watchman of the gods, needs less sleep than a bird.*
+- **The Jarl: you are the king, Jarl runs the work.** Tell Jarl, the coordinator session, what you want done, and it starts the sessions, hands out the work and brings every decision back to you.
 
 Longhall is an independent project, not affiliated with Anthropic, OpenAI or Google. It is under active development before 1.0; interfaces and configuration can change between minor versions. See the [changelog](CHANGELOG.md) for changes.
-
-[Quick start](#quick-start) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## What it does
 
