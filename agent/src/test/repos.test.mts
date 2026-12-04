@@ -63,7 +63,8 @@ test('clone: a background job into a new folder inside HOME; a failing remote re
   const target = join(home, 'dev', 'cloned');
   const j = jobs.start({ url: 'https://github.com/Acme/App.git', path: '~/dev/cloned' });
   assert.equal(j.status, 'running');
-  assert.throws(() => jobs.start({ url: 'https://github.com/Acme/App.git', path: '~/dev/cloned' }), /already running/);
+  // a second clone into the same folder is refused: still running, or (a fast local clone) already finished
+  assert.throws(() => jobs.start({ url: 'https://github.com/Acme/App.git', path: '~/dev/cloned' }), /already running|already exists/);
   for (let i = 0; i < 200 && jobs.list()[0].status === 'running'; i++) await new Promise(r => setTimeout(r, 25));
   assert.equal(jobs.list()[0].status, 'ok', jobs.list()[0].error || '');
   assert.ok(existsSync(join(target, 'README.md')));
