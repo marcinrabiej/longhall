@@ -1,0 +1,17 @@
+{
+  "name": "longhall-e2e",
+  "version": "0.13.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "description": "Longhall end-to-end tests of the web panel in a real browser (Playwright, headless Chromium)",
+  "type": "module",
+  "scripts": {
+    "test": "PLAYWRIGHT_BROWSERS_PATH=0 playwright test",
+    "screens": "PLAYWRIGHT_BROWSERS_PATH=0 playwright test screens",
+    "list": "LONGHALL_E2E_SKIP_SETUP=1 playwright test --list",
+    "test:mobile": "node mobile-runner.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1"
+  }
+}

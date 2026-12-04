@@ -1,0 +1,17 @@
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   /home/tester/longhall-test/permissions
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+[39m   [1m[38;5;211mDelete denied tool?[0m
+
+     [1mmcp__example_mail[0m
+     [38;5;246mAny use of the [1mmcp__example_mail[0m[38;5;246m tool[39m
+     [38;5;246mFrom user settings[39m
+
+   Are you sure you want to delete this permission rule?
+
+     Yes
+   [38;5;153m❯[39m [38;5;153mNo[39m
+
+   [3m[38;5;246mEnter to confirm · Esc to cancel[0m

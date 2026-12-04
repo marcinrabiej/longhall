@@ -1,0 +1,61 @@
+package org.longhall.app;
+import org.junit.Test;
+import static org.junit.Assert.*;
+public class DevicePolicyTest {
+    @Test public void onlyHttpsOriginsWithoutEmbeddedSecrets() {
+        assertEquals("https://hub.example.com:8443", DevicePolicy.origin("https://hub.example.com:8443/"));
+        for (String input : new String[]{"http://hub.example.com", "https://u:p@hub.example.com", "https://hub.example.com/path", "https://hub.example.com?token=x", "https://hub.example.com#fragment", "file:///tmp/hub", "https://hub.example.com:0"}) {
+            assertThrows(IllegalArgumentException.class, () -> DevicePolicy.origin(input));
+        }
+    }
+    @Test public void bridgeCannotCallAdminRoutesOrAlternateOrigins() {
+        assertTrue(DevicePolicy.allowed("GET", "/api/notifications"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/inbox"));
+        assertTrue(DevicePolicy.allowed("POST", "/api/inbox/42/cancel"));
+        assertFalse(DevicePolicy.allowed("POST", "/api/inbox/x/cancel"));
+        assertFalse(DevicePolicy.allowed("GET", "/api/inbox/42/cancel"));
+        assertTrue(DevicePolicy.allowed("POST", "/api/machines/node/sessions/session/send"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/node/sessions/session/history?limit=80"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/settings/display"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/mobile/install"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history?limit=400"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history?limit=1&beforeLine=1234"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/dialog"));
+        assertTrue(DevicePolicy.allowed("POST", "/api/machines/mac/sessions/f0801aea-1/agy-decision"));
+        assertTrue(DevicePolicy.allowed("POST", "/api/seen"));
+        assertTrue(DevicePolicy.allowed("POST", "/api/machines/mac/sessions/abc/upload"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/pins")); assertTrue(DevicePolicy.allowed("GET", "/api/settings/coordinator"));
+        assertFalse(DevicePolicy.allowed("POST", "/api/pins")); assertFalse(DevicePolicy.allowed("POST", "/api/settings/coordinator"));
+        assertFalse(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/agy-decision"));
+        for (String path : new String[]{"/api/machines/mac/sessions/s/history?limit=401", "/api/machines/mac/sessions/s/history?limit=0", "/api/machines/mac/sessions/s/history?beforeLine=3",
+            "/api/machines/mac/sessions/s/history?limit=10&beforeLine=x", "/api/machines/mac/sessions/s/history?limit=10&other=1", "/api/devices/attention?wait=50", "/api/devices/attention", "/api/devices/pairing", "/api/mobile/install?x=1"}) assertFalse(path, DevicePolicy.allowed("GET", path));
+        for (String path : new String[]{"https://other.example/api/tree", "//other.example/api/tree", "/api/devices/pairing", "/api/armory/deploy", "/api/machines/node/rpc", "/api/machines/node/sessions/session/restart", "/api/machines/node/sessions/session/kill", "/api/../tree"}) assertFalse(path, DevicePolicy.allowed("POST", path));
+    }
+    @Test public void attentionIsReadOnlyAndServiceOnly() {
+        assertTrue(DevicePolicy.backgroundAllowed("GET", "/api/devices/attention?wait=50"));
+        assertTrue(DevicePolicy.backgroundAllowed("GET", "/api/devices/attention?after=512&state=9f2c1a0b&wait=50"));
+        assertTrue(DevicePolicy.backgroundAllowed("GET", "/api/devices/attention?after=0&wait=50"));
+        for (String path : new String[]{"/api/devices/attention?wait=50&x=1", "/api/devices/attention?state=a.b&wait=50", "/api/devices/attention?after=-1&wait=50", "/api/devices/attention?wait=500", "/api/tree", "/api/../devices/attention?wait=50"})
+            assertFalse(path, DevicePolicy.backgroundAllowed("GET", path));
+        assertFalse(DevicePolicy.backgroundAllowed("POST", "/api/devices/attention?wait=50"));
+        assertEquals("/api/devices/attention?wait=50", LinkPoller.path(-1, null));
+        assertEquals("/api/devices/attention?after=512&state=9f2c1a0b&wait=50", LinkPoller.path(512, "9f2c1a0b"));
+        assertEquals("/api/devices/attention?after=3&wait=50", LinkPoller.path(3, "bad/state"));
+        assertTrue(DevicePolicy.backgroundAllowed("GET", LinkPoller.path(512, "9f2c1a0b")));
+    }
+    @Test public void backgroundCursorDoesNotReplayHistory() {
+        assertFalse(NotificationCursor.isNew(8, -1)); assertFalse(NotificationCursor.isNew(8, 8)); assertFalse(NotificationCursor.isNew(7, 8)); assertTrue(NotificationCursor.isNew(9, 8));
+        assertEquals(512, NotificationCursor.next(-1, 512)); // first poll: baseline
+        assertEquals(520, NotificationCursor.next(512, 520));
+        assertEquals(512, NotificationCursor.next(512, 512));
+        assertEquals(4, NotificationCursor.next(512, 4)); // hub log restarted: re-baseline
+        assertEquals(512, NotificationCursor.next(512, -1)); // reply without cursor keeps the old one
+    }
+    @Test public void pauseRequiresFreshUnlockAndInvalidatesInFlightRequests() {
+        DeviceLock lock = new DeviceLock(); lock.setMode(DeviceLock.ALWAYS); assertFalse(lock.isUnlocked()); assertFalse(lock.unlock());
+        lock.resume(); assertFalse(lock.isUnlocked()); assertTrue(lock.unlock()); long old = lock.ticket(); assertTrue(lock.accepts(old));
+        lock.pause(); assertFalse(lock.accepts(old)); assertFalse(lock.unlock());
+        lock.resume(); assertFalse(lock.isUnlocked()); assertTrue(lock.unlock()); assertFalse(lock.accepts(old)); assertTrue(lock.accepts(lock.ticket()));
+    }
+}

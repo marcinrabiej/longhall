@@ -1,0 +1,208 @@
+// Longhall on the phone (0.25.0): PWA and Android app. Tabs Sessions / Needs you / Settings, a session view modelled
+// on the Claude Code app, and the pairing screens. Data: /api/tree, /api/notifications, session history; every answer
+// goes through the confirmation sheet (`confirm: true`, enforced by the hub for devices).
+import { useEffect, useRef, useState } from 'react';
+import { MessagesSquare, BellRing, Settings as SettingsIcon } from 'lucide-react';
+import { api as panelApi, ApiError, sessPath } from '../api';
+import { presentRestarts } from '../sessionPresentation';
+import { coordinatorView, type CoordinatorSelection } from '../coordinatorView';
+import type { MachineNode } from '../types';
+import { nameStyleOf, type NameStyle } from '../naming';
+import { HallMark } from '../components/HallMark';
+import { isNative, listen, nativeApi, NativeDevice, optional, type NativeState, type OpenTarget, type UpdateInfo } from './native';
+import { pairingCode, type Device } from './model';
+import { imagePayload } from '../imagePayload';
+import { AGY_STILL_OPEN, HISTORY_PAGE, historyQuery, offlineNow, allSessions, recentUpdates, updatesSeen, waitCount, waitGroups, type Notice } from './present';
+import { SessionList } from './SessionList';
+import { SessionView } from './SessionView';
+import { clearSnaps, prefetch, prefetchPlan } from './sessionCache';
+import { NeedsYou } from './NeedsYou';
+import { Settings } from './Settings';
+import { Pairing } from './Pairing';
+import { Sheet, type Confirm } from './ui';
+import './mobile.css';
+
+// Keep the credential in memory only and remove it before any further navigation or fetch.
+const initialCode = location.pathname === '/pair' ? new URLSearchParams(location.hash.slice(1)).get('code') || '' : '';
+if (location.pathname === '/pair' && location.hash) history.replaceState(null, '', '/pair');
+const api: typeof panelApi = (path, opts = {}) => isNative ? nativeApi(path, opts) : panelApi(path, { ...opts, device: true });
+type Tab = 'sessions' | 'needs' | 'settings';
+
+/** The phone UI is dark, in the panel's dark palette (the panel itself follows its own theme setting). */
+function useDarkChrome() {
+  useEffect(() => {
+    const html = document.documentElement;
+    html.classList.add('m-root');
+    const metas = [...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];
+    const before = metas.map(m => m.content);
+    metas.forEach(m => { m.content = '#1F1E1D'; });
+    return () => { html.classList.remove('m-root'); metas.forEach((m, i) => { m.content = before[i]; }); };
+  }, []);
+}
+
+export function MobileApp({ nativeState }: { nativeState?: NativeState } = {}) {
+  useDarkChrome();
+  const authEpoch = useRef(0);
+  const [device, setDevice] = useState<Device | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [code, setCode] = useState(nativeState?.pairingLink || initialCode);
+  const [apkUrl, setApkUrl] = useState<string | null>(null);
+  const [hubUrl, setHubUrl] = useState('');
+  const [name, setName] = useState('My phone');
+  const [tree, setTree] = useState<MachineNode[]>([]);
+  // 0.25.3: the panel's pin list and the chosen coordinator (Jarl) order the session list like the panel
+  const [pins, setPins] = useState<string[]>([]);
+  const [jarl, setJarl] = useState<CoordinatorSelection | null>(null);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [sinks, setSinks] = useState<string[]>([]);
+  const [nameStyle, setNameStyle] = useState<NameStyle>('norse');
+  const [tab, setTab] = useState<Tab>(nativeState?.openUpdate ? 'settings' : nativeState?.openNotifications ? 'needs' : 'sessions');
+  // 0.26.6: the update notice and the banner open Settings scrolled to Install (a counter: every tap scrolls again)
+  const [focusUpdate, setFocusUpdate] = useState(nativeState?.openUpdate ? 1 : 0);
+  const showUpdate = () => { setSelected(null); setTab('settings'); setFocusUpdate(n => n + 1); };
+  const [selected, setSelected] = useState<{ machine: string; id: string } | null>(nativeState?.openSession ? { machine: nativeState.openSession.machine, id: nativeState.openSession.sessionId } : null);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState<Confirm | null>(null);
+  const [install, setInstall] = useState<any>(null);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const clearPrivate = () => { clearSnaps(); authEpoch.current++; setDevice(null); setTree([]); setNotices([]); setSelected(null); setConfirmation(null); setConnected(false); };
+  const refresh = async () => {
+    const epoch = authEpoch.current;
+    const me = await api<{ device: Device }>('/api/devices/me');
+    // 0.16.30: the names setting from the panel (older hubs have none: norse)
+    const [t, n, d, p, c] = await Promise.all([api<{ machines: MachineNode[] }>('/api/tree'), api<{ notifications: Notice[]; sinks: string[] }>('/api/notifications'), api<{ names: string }>('/api/settings/display').catch(() => ({ names: 'norse' })),
+      api<{ pins: string[] }>('/api/pins').catch(() => ({ pins: [] as string[] })), api<{ selection: CoordinatorSelection | null }>('/api/settings/coordinator').catch(() => ({ selection: null }))]);
+    if (epoch !== authEpoch.current) return;
+    setDevice(me.device); setTree(t.machines.map(m => presentRestarts(m))); setNotices(n.notifications); setSinks(n.sinks); setNameStyle(nameStyleOf(d.names)); setPins(Array.isArray(p.pins) ? p.pins : []); setJarl(c.selection ?? null); setConnected(true);
+  };
+  useEffect(() => { if (!isNative) panelApi<{ apkUrl: string | null }>('/api/mobile/install').then(r => setApkUrl(r.apkUrl), () => {}); }, []);
+  useEffect(() => {
+    let alive = true, running = false, failingSince = 0, retry: ReturnType<typeof setTimeout> | undefined;
+    const check = async () => {
+      if (running || document.visibilityState === 'hidden') return;
+      running = true; clearTimeout(retry);
+      try { await refresh(); failingSince = 0; if (alive) { setLoading(false); setError(e => (e.startsWith('Hub unreachable') ? '' : e)); } }
+      catch (e) {
+        if (!alive) return;
+        if (e instanceof ApiError && [401, 403].includes(e.status)) { setConnected(false); clearPrivate(); setLoading(false); return; }
+        // 0.25.8: a single failed poll (Wi-Fi or Tailscale waking up) is not "Offline": retry in 2 s and keep the last
+        // data; Offline and the toast only after the hub has stayed unreachable for OFFLINE_AFTER_MS
+        failingSince ||= Date.now();
+        if (offlineNow(failingSince, Date.now())) { setConnected(false); setLoading(false); setError('Hub unreachable. Reconnect to your private network.'); }
+        retry = setTimeout(check, 2000);
+      }
+      finally { running = false; }
+    };
+    check(); const t = setInterval(check, 5000);
+    const visible = () => { if (document.visibilityState === 'visible') { failingSince = 0; check(); window.dispatchEvent(new Event('longhall:resume')); } };
+    // 0.26.6: the Android app back in front fires `unlocked` (the WebView does not always report visibility): data
+    // read at once instead of up to 5 s later
+    const stopResume = listen('unlocked', () => { failingSince = 0; check(); window.dispatchEvent(new Event('longhall:resume')); });
+    document.addEventListener('visibilitychange', visible);
+    const unauthorized = () => { clearPrivate(); };
+    window.addEventListener('longhall:unauthorized', unauthorized);
+    const prompt = (e: Event) => { e.preventDefault(); setInstall(e); };
+    window.addEventListener('beforeinstallprompt', prompt);
+    if (!isNative && 'serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/mobile/sw.js', { scope: '/mobile/' }).catch(() => {});
+    // a notification tapped while the app runs (Contract 2, event `open`)
+    const stopOpen = listen('open', (target: OpenTarget) => { if (target?.machine && target?.sessionId) open(target.machine, target.sessionId); });
+    const stopUpdate = listen('openUpdate', () => showUpdate());
+    return () => { alive = false; authEpoch.current++; clearInterval(t); clearTimeout(retry); stopOpen(); stopUpdate(); stopResume(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('longhall:unauthorized', unauthorized); window.removeEventListener('beforeinstallprompt', prompt); };
+  }, []);
+  // Android: a newer APK on the hub shows a banner over the session list; installing happens in Settings
+  useEffect(() => { if (isNative && device) optional(() => NativeDevice.checkUpdate()).then(setUpdate, () => {}); }, [device?.id]);
+  useEffect(() => { if (!error || error.startsWith('Hub unreachable')) return; const t = setTimeout(() => setError(''), 9000); return () => clearTimeout(t); }, [error]);
+  useEffect(() => { if (!status) return; const t = setTimeout(() => setStatus(''), 3500); return () => clearTimeout(t); }, [status]);
+
+  const act = async (fn: () => Promise<void>) => { setBusy(true); setError(''); setStatus(''); try { await fn(); await refresh().catch(() => {}); } catch (e: any) { setError(e.message); } finally { setBusy(false); } };
+  const pair = () => act(async () => {
+    const result = await api<{ device: Device }>('/api/devices/exchange', { body: { code: isNative ? code : pairingCode(code, location.origin), name, transport: 'cookie', ...(isNative ? { hubUrl } : {}) } });
+    setCode(''); setDevice(result.device); if (isNative) location.reload(); else location.replace('/mobile/');
+  });
+  const open = (machine: string, id: string) => {
+    setTab('sessions'); setSelected({ machine, id }); setStatus('');
+    // 0.25.3: opening a session on the phone clears its green "finished, not opened yet" mark, as in the panel
+    const s = allSessions(tree).find(x => x.machine === machine && x.session.sessionId === id)?.session;
+    if (s?.unseen) api('/api/seen', { body: { machine, sessionId: id } }).catch(() => {});
+  };
+  const ask = (c: Confirm) => setConfirmation(c);
+  // 0.25.4 (owner decision): answers on cards go at once, without the confirmation sheet; the sheet stays for
+  // disconnecting or forgetting the hub. One answer at a time: a second tap while one is on its way is ignored.
+  const responding = useRef(false);
+  const respond = (c: Confirm) => {
+    if (responding.current) return;
+    responding.current = true;
+    void act(c.run).finally(() => { responding.current = false; });
+  };
+  // 0.25.2: returns the reply; an Antigravity decision that agy did not take (closed === false) stays as an error toast
+  const post = async (path: string, body: any) => { const r: any = await api(path, { body: { ...body, confirm: true } }); if (r?.closed === false) setError(AGY_STILL_OPEN); else setStatus('Response sent.'); return r; };
+  const disconnect = async () => { await api('/api/devices/disconnect', { body: {} }); clearPrivate(); if (isNative) location.reload(); else location.href = '/mobile/'; };
+
+  const groups = waitGroups(tree);
+  const needs = waitCount(groups);
+  // 0.26.1: a dot on "Needs you" for notices that arrived since the tab was last open (finished turns excluded)
+  const freshUpdates = tab !== 'needs' && recentUpdates(notices).some(n => n.kind !== 'done' && n.id > updatesSeen());
+  const sessions = allSessions(tree);
+  // 0.26.6: the sessions most likely opened next are fetched in the background, so they open without waiting
+  useEffect(() => {
+    if (!device || !connected) return;
+    const list = allSessions(tree).filter(x => x.online).map(x => ({ key: `${x.machine}/${x.session.sessionId}`, activity: x.session.lastActivity, hot: ['waiting', 'permission', 'working'].includes(x.session.state) }));
+    const plan = prefetchPlan(list.filter(l => !selected || l.key !== `${selected.machine}/${selected.id}`));
+    if (!plan.length) return;
+    const activity = new Map(list.map(l => [l.key, l.activity]));
+    const t = setTimeout(() => prefetch(plan, k => activity.get(k) ?? null, k => { const i = k.indexOf('/'); return api(sessPath(k.slice(0, i), k.slice(i + 1), '/history') + historyQuery(HISTORY_PAGE)); }), 400);
+    return () => clearTimeout(t);
+  }, [tree, device?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
+  const current = selected ? sessions.find(s => s.machine === selected.machine && s.session.sessionId === selected.id) ?? null : null;
+  const canRespond = !!device?.scopes.includes('respond') && connected && !busy;
+  const canMessage = !!device?.scopes.includes('message');
+  const inSession = !!device && tab === 'sessions' && !!selected;
+  // 0.26.6: Android Back (MainActivity asks this first): a session goes back to the list, another tab to Sessions
+  useEffect(() => {
+    (window as any).__longhallBack = () => {
+      if (!device) return false;
+      if (selected) { setSelected(null); return true; }
+      if (tab !== 'sessions') { setTab('sessions'); return true; }
+      return false;
+    };
+    return () => { delete (window as any).__longhallBack; };
+  }, [device, selected, tab]);
+
+  const jarlActive = coordinatorView(tree, jarl).active;
+  const jarlKey = jarlActive ? `${jarlActive.m.name}/${jarlActive.s.sessionId}` : null;
+  let body;
+  if (loading) body = <div className="m-page"><p className="m-empty">Connecting…</p></div>;
+  else if (!device && error.startsWith('Hub unreachable')) body = <div className="m-page m-pair">
+    <h1 className="m-title m-title-big">Hub unreachable</h1>
+    <p>Reconnect to your private network (for example Tailscale), then try again.</p>
+    <button type="button" className="m-btn m-btn-primary m-btn-wide" onClick={() => location.reload()}>Retry</button>
+    {isNative && <details className="m-set"><summary>Lost access to this hub?</summary><p className="m-set-hint">Forget the local credential, then disconnect this device from the hub panel when reachable.</p><button type="button" className="m-btn m-btn-danger-outline" onClick={async () => { await NativeDevice.forget(); location.reload(); }}>Forget this device locally</button></details>}
+  </div>;
+  else if (!device) body = <Pairing code={code} setCode={setCode} hubUrl={hubUrl} setHubUrl={setHubUrl} name={name} setName={setName} busy={busy} onPair={pair} apkUrl={apkUrl} onError={setError} />;
+  else if (inSession) body = <SessionView x={current} machine={selected!.machine} sessionId={selected!.id} deviceId={device.id} tree={tree} nameStyle={nameStyle} api={api} connected={connected}
+    canRespond={canRespond} canMessage={canMessage} busy={busy} ask={ask} respond={respond} act={act} post={post} onBack={() => setSelected(null)} onError={setError} onStatus={setStatus} />;
+  else if (tab === 'sessions') body = <>{update?.available && <button type="button" className="m-update-banner" data-testid="update-banner" onClick={showUpdate}>Longhall {update.available.version} is available<span>Install</span></button>}<SessionList tree={tree} nameStyle={nameStyle} pins={pins} jarl={jarlKey} onOpen={open} /></>;
+  else if (tab === 'needs') body = <NeedsYou groups={groups} tree={tree} nameStyle={nameStyle} canRespond={canRespond} onOpen={open} notices={notices}
+    env={{ canMessage, ask: respond, post, send: async (m, id, text) => { await api(`/api/machines/${encodeURIComponent(m)}/sessions/${encodeURIComponent(id)}/send`, { body: { text, confirm: true } }); setStatus('Message sent.'); },
+      ...(canMessage ? { upload: async (m: string, id: string, blob: Blob, type: string) => (await api<{ path: string }>(`/api/machines/${encodeURIComponent(m)}/sessions/${encodeURIComponent(id)}/upload`, { body: await imagePayload(blob, type) })).path } : {}), onError: setError }} />;
+  else body = <Settings focusUpdate={focusUpdate} device={device} connected={connected} nativeState={nativeState} sinks={sinks} apkUrl={apkUrl} install={install} onInstalled={() => setInstall(null)} ask={ask} onError={setError} onStatus={setStatus} onDisconnect={disconnect} />;
+
+  return <div className={`m-app${inSession ? ' m-app-session' : ''}`}>
+    {!inSession && <header className="m-head">
+      <a href="/mobile/" className="m-logo" onClick={e => { if (device) { e.preventDefault(); setTab('sessions'); setSelected(null); } }}><HallMark />Longhall</a>
+      <span className={`m-conn${device ? connected ? ' on' : ' off' : ''}`}>{device ? connected ? 'Connected' : 'Offline' : 'Your hub'}</span>
+    </header>}
+    {(error || status) && <div className="m-toasts">{error && <p role="alert" className="m-toast m-toast-err" onClick={() => setError('')}>{error}</p>}{status && <p role="status" className="m-toast">{status}</p>}</div>}
+    <main className={inSession ? 'm-main m-main-session' : 'm-main'}>{body}</main>
+    {device && !inSession && <nav className="m-tabs" aria-label="Phone navigation">
+      {([['sessions', 'Sessions', MessagesSquare], ['needs', 'Needs you', BellRing], ['settings', 'Settings', SettingsIcon]] as const).map(([id, label, Icon]) => <button type="button" key={id} className={tab === id ? 'on' : ''} aria-current={tab === id ? 'page' : undefined} onClick={() => { setTab(id); setSelected(null); }}>
+        <span className="m-tab-icon"><Icon size={22} aria-hidden="true" />{id === 'needs' && needs > 0 && <span className="m-badge" aria-label={`${needs} waiting`}>{needs > 99 ? '99+' : needs}</span>}{id === 'needs' && !needs && freshUpdates && <span className="m-dot" aria-label="New updates" data-testid="updates-dot" />}</span>
+        <span className="m-tab-label">{label}</span>
+      </button>)}
+    </nav>}
+    {confirmation && <Sheet confirm={confirmation} busy={busy} disabled={!connected} onCancel={() => setConfirmation(null)} onConfirm={() => act(async () => { await confirmation.run(); setConfirmation(null); })} />}
+  </div>;
+}

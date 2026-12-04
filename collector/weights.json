@@ -1,0 +1,213 @@
+{
+  "_readme": "Longhall limit weights. EVERYTHING HERE IS A PRIOR FOR CALIBRATION (status field: prior = from an external measurement, guess = estimated, list-price = API price list, open = unresolved question). Calibration: compare the weekly % increase from the statusline (rate_limits) with the LU increase from the collector and adjust lu.tokenWeights, lu.modelFactors and weekly.luPerPercent. Per-user overrides go to ~/.config/longhall/weights.json (deep-merged over this file; only the keys that differ).",
+  "lu": {
+    "_readme": "LU (limit unit) = weighted tokens. Reference: 1 input (uncached) token of a 'standard' Opus/Fable model = 1 LU. LU of a message = model_factor * (in*input + cw5*cacheWrite5m + cw1h*cacheWrite1h + cr*cacheRead + out*output).",
+    "tokenWeights": {
+      "input": 1.0,
+      "cacheWrite5m": 1.0,
+      "cacheWrite1h": 1.0,
+      "cacheRead": 0.02,
+      "output": 5.0
+    },
+    "tokenWeightsMeta": {
+      "status": "prior",
+      "source": "Wokey measurement, Oct 2026, 21 Max 20x accounts: cache reads barely count toward the limit (0.02), cache writes count like input (1.0 for both 5 min and 1 h), output about 5x input (range 4-7).",
+      "outputRange": [
+        4,
+        7
+      ]
+    },
+    "modelFactors": {
+      "claude-opus-5-5": {
+        "factor": 0.6,
+        "status": "prior",
+        "source": "Wokey X 2026: Opus 5.5 uses about 0.6x of the limit per token compared with other Opus/Fable models"
+      },
+      "claude-opus-5": {
+        "factor": 1.0,
+        "status": "prior",
+        "source": "Wokey X 2026: 'standard' Opus/Fable = reference"
+      },
+      "claude-opus-4-8": {
+        "factor": 1.0,
+        "status": "prior",
+        "source": "assumption: an older Opus counts like a 'standard' Opus"
+      },
+      "claude-opus-4-7": {
+        "factor": 1.0,
+        "status": "prior",
+        "source": "assumption: an older Opus counts like a 'standard' Opus"
+      },
+      "claude-fable-5-1": {
+        "factor": 1.0,
+        "status": "prior",
+        "source": "Wokey X 2026: Fable counts like a 'standard' Opus/Fable (despite a 2x higher API price than Opus 5)"
+      },
+      "claude-fable-5": {
+        "factor": 1.0,
+        "status": "prior",
+        "source": "same as Fable 5.1"
+      },
+      "claude-sonnet-5-5": {
+        "factor": 0.4,
+        "status": "guess",
+        "source": "API price ratio: Sonnet 5.5 $2 / Opus 5 $5 per 1M input"
+      },
+      "claude-sonnet-5": {
+        "factor": 0.4,
+        "status": "guess",
+        "source": "API price ratio: $2 / $5"
+      },
+      "claude-sonnet-4-6": {
+        "factor": 0.6,
+        "status": "guess",
+        "source": "API price ratio: $3 / $5"
+      },
+      "claude-haiku-5-5": {
+        "factor": 0.02,
+        "status": "guess",
+        "source": "API price ratio: $0.10 / $5 (prompt <= 100K)"
+      },
+      "claude-haiku-4-5": {
+        "factor": 0.2,
+        "status": "guess",
+        "source": "API price ratio: $1 / $5"
+      }
+    },
+    "defaultModelFactor": 1.0
+  },
+  "weekly": {
+    "luPerPercent": 1400000,
+    "luPerPercentMeta": {
+      "status": "prior",
+      "source": "Wokey X 2026: 1% of the weekly Max 20x limit ~ 1.8M uncached tokens (about 128k of them output), mix about 77% Opus 5.5; converted to LU ~ 1.4M LU per 1%. Other plans: scale accordingly or calibrate."
+    },
+    "usdPerPercent": 16,
+    "usdPerPercentMeta": {
+      "status": "prior",
+      "source": "Second, independent estimate (Wokey X 2026, Max 20x): 1% of the week ~ 16 USD of API-equivalent cost."
+    },
+    "separatePoolModels": [
+      "claude-fable-5-1"
+    ],
+    "separatePoolCounts": true,
+    "separatePoolMeta": {
+      "status": "open",
+      "source": "The Claude Code message \"You're out of usage credits. Run /usage-credits to keep using Fable 5.1\" suggests a separate credit pool for Fable 5.1. Default (true): Fable counts toward the weekly limit; false = separate pool (report: --fable-separate). The report and the server show both calibrations."
+    },
+    "resetAnchorUtc": "2026-01-03T20:00:00Z",
+    "resetAnchorMeta": {
+      "source": "Neutral default: Saturday 20:00 UTC. Only used when there is no statusline log (seven_day_resets_at). The limit week = consecutive 7 x 24 h periods from the anchor. Set your own in ~/.config/longhall/weights.json from a limit message (\"resets ... at ...\") or the statusline."
+    }
+  },
+  "prices": {
+    "_readme": "USD per 1M tokens, Anthropic API price list (first party). Source: the claude-api skill bundled with Claude Code 2.1.312: SKILL.md table 'Current Models (cached: 2026-10-06)' (input/output), shared/models.md (cache read per model), shared/prompt-caching.md 'Economics' (cache write 1.25x input for 5 min TTL, 2x for 1 h TTL; read ~0.1x, exceptions: Fable 5.1 0.025x, Opus 5.5 0.05x). Cache write prices are derived from the multipliers, not stated directly.",
+    "claude-fable-5-1": {
+      "input": 10,
+      "cacheWrite5m": 12.5,
+      "cacheWrite1h": 20,
+      "cacheRead": 0.25,
+      "output": 50,
+      "source": "SKILL.md model table ($10/$50); models.md: cache read $0.25/MTok; writes from the 1.25x/2x multipliers"
+    },
+    "claude-fable-5": {
+      "input": 10,
+      "cacheWrite5m": 12.5,
+      "cacheWrite1h": 20,
+      "cacheRead": 1.0,
+      "output": 50,
+      "source": "SKILL.md ($10/$50); models.md: cache read $1/MTok; writes from multipliers"
+    },
+    "claude-opus-5-5": {
+      "input": 4,
+      "cacheWrite5m": 5,
+      "cacheWrite1h": 8,
+      "cacheRead": 0.2,
+      "output": 20,
+      "fast": {
+        "multiplier": 2,
+        "source": "SKILL.md Fast Mode: Opus 5.5 fast $8/$40 = 2x standard; multiplier for cache tokens ASSUMED (not stated)"
+      },
+      "source": "SKILL.md ($4/$20, cache reads $0.20); writes from multipliers"
+    },
+    "claude-opus-5": {
+      "input": 5,
+      "cacheWrite5m": 6.25,
+      "cacheWrite1h": 10,
+      "cacheRead": 0.5,
+      "output": 25,
+      "fast": {
+        "multiplier": 2,
+        "source": "SKILL.md Fast Mode: Opus 5 fast $10/$50 = 2x; cache multiplier assumed"
+      },
+      "source": "SKILL.md ($5/$25); read 0.1x and writes from multipliers (prompt-caching.md)"
+    },
+    "claude-opus-4-8": {
+      "input": 5,
+      "cacheWrite5m": 6.25,
+      "cacheWrite1h": 10,
+      "cacheRead": 0.5,
+      "output": 25,
+      "source": "SKILL.md ($5/$25); read 0.1x and writes from multipliers"
+    },
+    "claude-opus-4-7": {
+      "input": 5,
+      "cacheWrite5m": 6.25,
+      "cacheWrite1h": 10,
+      "cacheRead": 0.5,
+      "output": 25,
+      "source": "SKILL.md ($5/$25); multipliers"
+    },
+    "claude-sonnet-5-5": {
+      "input": 2,
+      "cacheWrite5m": 2.5,
+      "cacheWrite1h": 4,
+      "cacheRead": 0.2,
+      "output": 10,
+      "source": "SKILL.md ($2/$10, cache reads $0.20); writes from multipliers"
+    },
+    "claude-sonnet-5": {
+      "input": 2,
+      "cacheWrite5m": 2.5,
+      "cacheWrite1h": 4,
+      "cacheRead": 0.2,
+      "output": 10,
+      "source": "SKILL.md ($2/$10); read 0.1x and writes from multipliers"
+    },
+    "claude-sonnet-4-6": {
+      "input": 3,
+      "cacheWrite5m": 3.75,
+      "cacheWrite1h": 6,
+      "cacheRead": 0.3,
+      "output": 15,
+      "source": "SKILL.md ($3/$15); multipliers"
+    },
+    "claude-haiku-5-5": {
+      "input": 0.1,
+      "cacheWrite5m": 0.125,
+      "cacheWrite1h": 0.2,
+      "cacheRead": 0.01,
+      "output": 0.5,
+      "longContext": {
+        "aboveInputTokens": 100000,
+        "multiplier": 5,
+        "source": "SKILL.md: $0.50/$2.50 above 100K prompt tokens"
+      },
+      "source": "SKILL.md ($0.10/$0.50 up to 100K); read 0.1x and writes from multipliers - ASSUMED, the skill gives no cache prices for Haiku 5.5"
+    },
+    "claude-haiku-4-5": {
+      "input": 1,
+      "cacheWrite5m": 1.25,
+      "cacheWrite1h": 2,
+      "cacheRead": 0.1,
+      "output": 5,
+      "source": "SKILL.md ($1/$5); multipliers"
+    }
+  },
+  "modelAliases": {
+    "claude-haiku-4-5-20251001": "claude-haiku-4-5"
+  },
+  "ignoreModels": [
+    "<synthetic>"
+  ]
+}

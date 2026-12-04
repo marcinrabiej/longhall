@@ -1,0 +1,13 @@
+{
+  "persona": "Jarl",
+  "title": "Chief of Staff",
+  "worktree": false,
+  "model": "opus",
+  "effort": "high",
+  "autoCompactWindow": 250000,
+  "permissions": {
+    "allow": [
+      "mcp__longhall__sessions"
+    ]
+  }
+}

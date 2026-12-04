@@ -1,0 +1,84 @@
+apply plugin: 'com.android.application'
+
+// Longhall version from web/package.json (or -PlonghallVersion=X.Y.Z); versionCode = major*1000000 + minor*1000 + patch.
+def longhallVersion = (project.findProperty('longhallVersion') ?: new groovy.json.JsonSlurper().parse(rootProject.file('../../web/package.json')).version).toString()
+def versionMatch = longhallVersion =~ /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/
+if (!versionMatch.matches()) throw new GradleException("Longhall version must be X.Y.Z, got '${longhallVersion}'.")
+def longhallVersionCode = versionMatch.group(1).toInteger() * 1000000 + versionMatch.group(2).toInteger() * 1000 + versionMatch.group(3).toInteger()
+
+// Release signing comes from a properties file outside the repository (storeFile, storePassword, keyAlias, keyPassword).
+def signingPath = System.getenv('LONGHALL_ANDROID_SIGNING') ?: "${System.getProperty('user.home')}/.config/longhall/android/signing.properties"
+def signingFile = new File(signingPath)
+def signingProps = new Properties()
+if (signingFile.isFile()) signingFile.withInputStream { signingProps.load(it) }
+def signingReady = signingFile.isFile() && ['storeFile', 'storePassword', 'keyAlias', 'keyPassword'].every { signingProps.getProperty(it) }
+
+android {
+    namespace = "org.longhall.app"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "org.longhall.app"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode longhallVersionCode
+        versionName longhallVersion
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (signingReady) {
+                def store = new File(signingProps.getProperty('storeFile'))
+                storeFile store.isAbsolute() ? store : new File(signingFile.parentFile, store.path)
+                storePassword signingProps.getProperty('storePassword')
+                keyAlias signingProps.getProperty('keyAlias')
+                keyPassword signingProps.getProperty('keyPassword')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingReady) signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.9.25')
+    androidTestImplementation platform('org.jetbrains.kotlin:kotlin-bom:1.9.25')
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    implementation 'androidx.biometric:biometric:1.1.0'
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    testImplementation "junit:junit:$junitVersion"
+    testImplementation 'org.json:json:20240303'
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    androidTestImplementation "com.squareup.okhttp3:mockwebserver:4.12.0"
+    androidTestImplementation "com.squareup.okhttp3:okhttp-tls:4.12.0"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+// Never produce an unsigned or debug-signed release APK.
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    doFirst {
+        if (!signingReady) throw new GradleException("Release signing is not configured: ${signingPath} is missing or incomplete (needs storeFile, storePassword, keyAlias, keyPassword). Set LONGHALL_ANDROID_SIGNING to another file if needed.")
+    }
+}

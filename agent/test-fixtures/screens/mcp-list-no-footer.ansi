@@ -1,0 +1,53 @@
+
+[38;5;174m ▐[48;5;16m▛███▛█[39m[49m   [1mClaude Code[0m [38;5;246mv2.1.323
+[38;5;174m▝▜[48;5;16m█████[49m█▀[39m  [38;5;246mOpus 5.5 · Claude Ultra
+[38;5;174m ▝▝   ▝▝ [39m  [38;5;246m~/dev/work · [38;5;114m]8;id=igygv4;https://claude.ai/code/session_0123456789abcdefTEST?from=cli\/rc]8;;\
+
+[2m[39m▎[0m [38;5;246mUsing Opus 5.5 (from .claude/settings.json) · /model
+
+
+
+
+
+
+
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔[39m [38;5;220mYou've used 94% of your weekly limit · resets Nov 14 at 9pm (Europe/Warsaw)[38;5;153m ▔
+
+  MCP config diagnostics
+
+  ├ Server "drive-home" is defined in multiple scopes with different endpoints: user (python3 /home/tester/tools/drive-mcp/server.py), project (python3
+    tools/drive-mcp/server.py). OAuth tokens are stored per endpoint, so authenticating in one context will not carry over.
+  ├ Keep the correct endpoint and remove the others: `claude mcp remove drive-home -s user` or `claude mcp remove drive-home -s project`
+  ├ Server "drive-work" is defined in multiple scopes with different endpoints: user (python3 /home/tester/tools/drive-mcp/server.py), project (python3
+    tools/drive-mcp/server.py). OAuth tokens are stored per endpoint, so authenticating in one context will not carry over.
+  └ Keep the correct endpoint and remove the others: `claude mcp remove drive-work -s user` or `claude mcp remove drive-work -s project`
+
+[39m   [1m[38;5;153mManage MCP servers
+[0m   [38;5;246m22 servers
+
+[39m     [1mLocal MCPs[0m[38;5;246m (/home/tester/.claude.json [project: /home/tester/work])
+[39m   [38;5;153m❯[39m [38;5;114m✔[39m [38;5;153mcloud-mcp[39m                        [38;5;246m2 tools
+[39m     [38;5;246m◯[39m cdn-tools
+
+     [1mUser MCPs[0m[38;5;246m (/home/tester/.claude.json)
+[39m     [38;5;114m✔[39m calendar-work               [38;5;246m5 tools
+[39m     [38;5;114m✔[39m calendar-home              [38;5;246m4 tools
+[39m     [38;5;114m✔[39m drive-work                  [38;5;246m11 tools
+[39m     [38;5;114m✔[39m drive-home                 [38;5;246m11 tools
+[39m     [38;5;114m✔[39m gmail-work                  [38;5;246m19 tools
+[39m     [38;5;114m✔[39m gmail-digest                   [38;5;246m1 tool
+[39m     [38;5;114m✔[39m gmail-drafts                   [38;5;246m5 tools
+[39m     [38;5;114m✔[39m gmail-home                 [38;5;246m19 tools
+[39m     [38;5;114m✔[39m notes                  [38;5;246m16 tools
+[39m     [38;5;114m✔[39m chat                       [38;5;246m3 tools
+
+[39m     [1mclaude.ai
+[0m     [38;5;114m✔[39m claude.ai Claude Docs          [38;5;246m8 tools
+[39m     [38;5;114m✔[39m claude.ai Gmail                [38;5;246m31 tools
+[39m     [38;5;114m✔[39m claude.ai Google Calendar      [38;5;246m9 tools
+[39m     [38;5;114m✔[39m claude.ai Google Drive         [38;5;246m14 tools
+
+[39m     [1mBuilt-in MCPs[0m[38;5;246m (always available)
+[39m     [38;5;114m✔[39m claude-in-chrome               [38;5;246m20 tools
+[39m     [38;5;246m◯[39m computer-use

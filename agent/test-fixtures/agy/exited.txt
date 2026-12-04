@@ -1,0 +1,43 @@
+tester@hub:~/.cache/longhall-agy/e2e$ agy --model gemini-3.8-flash-low --effort low --mode plan
+
+
+Resume with -c (or command below):      
+agy --conversation=00000000-0000-4000-8000-000000000001  
+
+
+      ▄▀▀▄        Antigravity CLI 1.4.12
+     ▀▀▀▀▀▀       tester@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (Low)
+   ▄▀▀    ▀▀▄     ~/.cache/longhall-agy/e2e
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> /plan Reply with the single word: pong
+
+  pong
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Resume with -c (or command below):
+agy --conversation=00000000-0000-4000-8000-000000000001
+tester@hub:~/.cache/longhall-agy/e2e$ 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
