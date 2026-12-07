@@ -1,0 +1,18 @@
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   /home/tester/longhall-test/permissions
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+[39m   [1m[38;5;153mAdd ask permission rule[0m
+
+     [1mBash(sample-tool:*)[0m
+     [38;5;246mAny Bash command starting with [1msample-tool[0m
+
+
+   Where should this rule be saved?
+   [38;5;153m❯[39m [38;5;246m1. [38;5;153mProject settings (local)[39m  [38;5;246mSaved in .claude/settings.local.json[39m
+     [38;5;246m2. [39mProject settings          [38;5;246mChecked in at .claude/settings.json[39m
+     [38;5;246m3. [39mUser settings             [38;5;246mSaved in at ~/.claude/settings.json[39m
+
+
+   [3m[38;5;246mEnter to confirm · Esc to cancel[0m

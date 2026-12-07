@@ -1,0 +1,15 @@
+ ▐▛███▛█   Claude Code v2.1.325
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   /home/tester/longhall-test/menus
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔[39m [38;5;246mtmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking[38;5;153m ▔
+[39m   [1m[38;5;153mSample-notes MCP Server[0m
+
+   [1mStatus:[0m           [38;5;211m✘ [39mfailed
+   [1mCommand:[0m          [38;5;246mtrue[39m
+   [1mConfig location:[0m  [38;5;246m/home/tester/longhall-test/mcp/.mcp.json[39m
+
+   [38;5;153m❯[39m [38;5;246m1. [38;5;153mReconnect[39m
+     [38;5;246m2. [39mDisable
+
+   [3m[38;5;246m↑/↓ to navigate · Enter to select · Esc to back[0m

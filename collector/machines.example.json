@@ -1,0 +1,8 @@
+{
+  "_readme": "Machines the usage report collects from. Copy to ~/.config/longhall/machines.json and edit. type=local: the collector runs inside the report process; type=ssh: dist/collect.mjs is piped over ssh stdin to 'node --input-type=module -' (nothing is installed remotely, read-only access to ~/.claude/projects and ~/.local/state/longhall/rate-limits.jsonl). tz = time zone used for cron matching and the daily split (default: the system time zone). Without this file the report uses a single local machine named after the host. Remove the ssh entry if you only use one machine.",
+  "machines": [
+    { "name": "laptop", "type": "local", "tz": "UTC" },
+    { "name": "devbox", "type": "ssh", "tz": "UTC", "node": "node",
+      "ssh": ["-i", "~/.ssh/id_ed25519", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "dev@devbox.example"] }
+  ]
+}

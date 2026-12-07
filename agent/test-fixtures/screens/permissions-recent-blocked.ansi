@@ -1,0 +1,20 @@
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   /home/tester/longhall-test/permissions
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+[39m   [1m[38;5;153mPermissions[0m [1;7m Recently blocked [0m  Allow   Ask   Deny   Auto mode   Workspace
+
+   Commands auto mode recently blocked. Approving adds no rule.
+
+     [38;5;203m✘[39m Run sample-tool sessions list --all (machine, directory, state)         [2mAuto mode: [Create Unsafe Agents][0m
+   [38;5;153m❯[39m [38;5;203m✘[39m Write the deploy token to the shared secret store                       [2mAuto mode: [Secret-Store Writes][0m
+     [38;5;203m✘[39m Start a sample-tool worker session for the review order                 [2mAuto mode: [Create Unsafe Agents][0m
+     [38;5;203m✘[39m Add an allow rule for the release script to the role settings           [2mAuto mode: [Self-Modification][0m
+     [38;5;203m✘[39m Relay a browser decision to the sample order                            [2mAuto mode: No reason provided[0m
+
+   [2m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+   Bash: sample-secrets put deploy/token --from-env
+   [2m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌[0m
+
+   [2mEnter to approve · r to retry · ↑/↓ to navigate · Esc to close[0m

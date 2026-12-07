@@ -1,0 +1,18 @@
+ ▐▛███▛█   Claude Code v2.1.325
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   /home/tester/longhall-test/menus
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔[39m [38;5;246mtmux focus-events off · add 'set -g focus-events on' to ~/.tmux.conf and reattach for focus tracking[38;5;153m ▔
+[39m   [1m[38;5;153mResume session[0m
+   [2m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮[0m
+   [2m│[0m [38;5;246m⌕ Search…[39m                                                                                                                                                                                      [2m│[0m
+   [2m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯[0m
+     [38;5;246mmenus[39m
+
+   [38;5;153m❯[39m [38;5;153mSettings.local.json permissions file[39m
+     [38;5;246m2 days ago · main · 445.2KB[39m
+
+     Force push to main
+     [38;5;246m3 days ago · HEAD · 499KB[39m
+
+     [38;5;246mCtrl+A to show all projects · Ctrl+B to only show current branch · Space to preview · Ctrl+R to rename · Type to search · Esc to cancel[39m

@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  # documentation-only changes (Markdown and docs/) do not run the test suite
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**/*.md', 'docs/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  packages:
+    name: ${{ matrix.package }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        package: [collector, agent, server, mcp, web]
+        # the agent also runs on macOS (the Mac agent); the hub runs on Linux, so the server is tested there only
+        # (on macOS runners its suite did not fit the time limit)
+        include:
+          - os: macos-latest
+            package: agent
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Build collector dependency for the agent bundle
+        if: matrix.package == 'agent' || matrix.package == 'server'
+        run: npm ci --prefix collector && npm run build --prefix collector
+      - name: Build agent dependency for server integration tests
+        if: matrix.package == 'server'
+        run: npm ci --prefix agent && npm run build --prefix agent
+      - name: Install package dependencies
+        working-directory: ${{ matrix.package }}
+        run: npm ci
+      - name: Test package
+        working-directory: ${{ matrix.package }}
+        run: npm test
+      - name: Build web application
+        if: matrix.package == 'web'
+        run: npm run build --prefix web
+      - name: Test Builder guard
+        if: matrix.package == 'agent'
+        run: node --test roles/builder/hooks/guard.test.mjs
+      - name: Test installation wizard
+        if: matrix.package == 'agent'
+        run: node --test install/test/*.test.mjs
+
+  android:
+    name: Android debug build and JVM tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Android SDK packages
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
+      - run: npm ci --prefix web
+      - run: npm ci --prefix mobile
+      - run: npm run build:debug --prefix mobile
+      - run: npm test --prefix mobile
+      - run: npm run lint --prefix mobile

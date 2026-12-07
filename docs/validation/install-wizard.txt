@@ -1,0 +1,178 @@
+Installation wizard validation, 2026-11-05
+Secrets and local workstation paths omitted. Complete raw logs were retained outside the repository.
+
+$ npm test (collector)
+ℹ tests 46
+ℹ suites 0
+ℹ pass 46
+ℹ fail 0
+ℹ skipped 0
+
+$ npm test (agent)
+ℹ tests 210
+ℹ suites 0
+ℹ pass 210
+ℹ fail 0
+ℹ skipped 0
+
+$ npm test (server)
+ℹ tests 106
+ℹ suites 0
+ℹ pass 106
+ℹ fail 0
+ℹ skipped 0
+
+$ npm test (web)
+ℹ tests 72
+ℹ suites 0
+ℹ pass 72
+ℹ fail 0
+ℹ skipped 0
+
+$ npm test (mcp)
+ℹ tests 42
+ℹ suites 0
+ℹ pass 42
+ℹ fail 0
+ℹ skipped 0
+
+$ node --test roles/builder/hooks/guard.test.mjs
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ skipped 0
+
+$ node --test install/test/*.test.mjs (macOS)
+MCP registered: claude (new tool sessions only)
+MCP registered: codex (new tool sessions only)
+MCP registered: antigravity (new tool sessions only)
+MCP registered: claude (new tool sessions only)
+MCP registered: codex (new tool sessions only)
+MCP registered: antigravity (new tool sessions only)
+MCP registered: claude (new tool sessions only)
+✔ shell values cannot execute commands; paths reject broad roots and symlink traversal (6.804667ms)
+✔ atomic secret writes are private and refuse symlink overwrite (1.632875ms)
+✔ validation rejects SSH options, invalid identifiers and ports (0.392042ms)
+✔ launchd and systemd carry explicit isolation, restart and safely escaped arguments (0.360125ms)
+✔ MCP setup is repeatable for all tools; uninstall preserves unrelated edits (8.39675ms)
+✔ MCP never takes over another installation or destroys an edited registration (3.137875ms)
+✔ malformed or inline Codex config is refused without data loss (1.674125ms)
+✔ SSH pairing reuses identity and credentials, rejects takeover, and removal tolerates interruption (125.471917ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 204.549667
+
+$ node --test install/test/*.test.mjs (Ubuntu)
+MCP registered: claude (new tool sessions only)
+MCP registered: codex (new tool sessions only)
+MCP registered: antigravity (new tool sessions only)
+MCP registered: claude (new tool sessions only)
+MCP registered: codex (new tool sessions only)
+MCP registered: antigravity (new tool sessions only)
+MCP registered: claude (new tool sessions only)
+✔ shell values cannot execute commands; paths reject broad roots and symlink traversal (14.667943ms)
+✔ atomic secret writes are private and refuse symlink overwrite (4.962765ms)
+✔ validation rejects SSH options, invalid identifiers and ports (1.874232ms)
+✔ launchd and systemd carry explicit isolation, restart and safely escaped arguments (2.890451ms)
+✔ MCP setup is repeatable for all tools; uninstall preserves unrelated edits (45.554775ms)
+✔ MCP never takes over another installation or destroys an edited registration (16.115612ms)
+✔ malformed or inline Codex config is refused without data loss (6.056417ms)
+✔ SSH pairing reuses identity and credentials, rejects takeover, and removal tolerates interruption (252.345054ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 471.74625
+
+$ npm test -- --config=wizard.config.ts (explicit disposable hub URL)
+
+> longhall-e2e@0.13.0 test
+> PLAYWRIGHT_BROWSERS_PATH=0 playwright test --config=wizard.config.ts
+
+
+Running 1 test using 1 worker
+
+(node:56750) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:56750) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 install.spec.ts:4:1 › fresh hub login, paired host, roles, enrollment and one-time login replay (825ms)
+
+  1 passed (1.3s)
+
+$ doctor on hub and unprivileged peer after a real reboot
+ 20:35:17 up 0 min,  2 users,  load average: 1.22, 0.28, 0.09
+OK   Node.js: v24.22.2
+OK   tmux: tmux 3.4
+OK   agent: {
+  "pong": true,
+  "at": "2026-11-05T20:35:17.165Z"
+}
+OK   roles: builder, jarl
+OK   agent service
+OK   hub service
+OK   hub and registered agent
+OK   credential permissions
+INFO  claude: not installed (optional)
+INFO  codex: not installed (optional)
+INFO  antigravity: not installed (optional)
+Logs: journalctl -u 'longhall-b0a6a829b1cd-*'
+OK   Node.js: v24.22.2
+OK   tmux: tmux 3.4
+OK   agent: {
+  "pong": true,
+  "at": "2026-11-05T20:35:17.621Z"
+}
+OK   roles: builder, jarl
+OK   agent service
+OK   tunnel service
+OK   hub and registered agent
+OK   credential permissions
+OK   MCP registrations: 3 owned registrations; no secrets printed
+FOUND claude: configuration/app detected; CLI may be absent
+FOUND codex: configuration/app detected; CLI may be absent
+FOUND antigravity: configuration/app detected; CLI may be absent
+Logs: journalctl --user -u 'longhall-2a62d1bcf011-*'
+
+$ installed MCP and authorization checks
+PASS: invalid token rejected; dispatcher cannot enroll
+PASS: duplicate host name/foreign identity refused without credential output
+PASS: exactly two registered agents, both online
+PASS: real installed MCP lists paired machines through SSH using its private token file
+
+$ uninstall retaining data
+Uninstalled. Configuration, database and backups retained; rerun the repository installer to restore.
+PASS: uninstall revoked token (401), removed registry, preserved unrelated MCP/settings and retained configuration
+
+$ restore and final purge
+PASS: restore reused identity and replaced the revoked token
+PASS: restored peer doctor
+Uninstalled; dedicated installation directory removed.
+PASS: peer purge removed installation and user service files; token revoked
+Uninstalled; dedicated installation directory removed.
+PASS: hub purge removed installation and system service files
+
+$ systemctl list-units longhall-* --all
+  UNIT LOAD ACTIVE SUB DESCRIPTION
+
+0 loaded units listed.
+To show all installed unit files use 'systemctl list-unit-files'.
+
+$ hcloud server list --selector purpose=longhall-wizard-test (after deletion)
+ID   NAME   STATUS   IPV4   IPV6   PRIVATE NET   LOCATION   AGE
+
+$ isolated macOS uninstall
+Uninstalled; dedicated installation directory removed.
+
+PASS: hub and peer updates preserved service-token hashes.
+PASS: macOS launchd plist passed plutil -lint; no launchd service installed on the workstation.
+PASS: full hcloud server list contains neither the temporary server ID nor a longhall-test- host.
