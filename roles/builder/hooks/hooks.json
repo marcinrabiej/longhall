@@ -1,0 +1,13 @@
+{
+  "description": "Builder role guard: blocks git push (including indirect forms), PR/merge via gh, commits and edits on the main branch, setting the git identity, and MCP tools for external communication.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|NotebookEdit|mcp__.*",
+        "hooks": [
+          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard.mjs\"", "timeout": 15 }
+        ]
+      }
+    ]
+  }
+}

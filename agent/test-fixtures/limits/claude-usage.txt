@@ -1,0 +1,23 @@
+   Settings  Status   Config   Usage   Stats
+   Session
+   Total cost:            $0.0000
+   Total duration (API):  0s
+   Total duration (wall): 10s
+   Total code changes:    0 lines added, 0 lines removed
+   Usage:                 0 input, 0 output, 0 cache read, 0 cache write
+   Current week (all models)
+   ███████████████▌                                   20% used
+   Resets Dec 1, 12pm (UTC)
+   Current week (Fable)              
+   ██▌                                                10% used
+   Resets Dec 1, 12pm (UTC)
+                           
+   What's contributing to your usage?
+   Approximate · sessions on this machine only
+   Last 24h · shares overlap
+   30%  Trim ~/dev/exampleapp/CLAUDE.md · 2k tokens per request
+   20%  Run /example-review on a cheaper model            
+   10%  Start fresh when you switch tasks · run /clear
+   Skills                  % of usage
+   /example-review                 20%
+   f to fix 2 of 3 · d to day · w to week

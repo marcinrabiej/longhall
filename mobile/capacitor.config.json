@@ -1,0 +1,8 @@
+{
+  "appId": "org.longhall.app",
+  "appName": "Longhall",
+  "webDir": "../web/dist",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false },
+  "loggingBehavior": "none"
+}

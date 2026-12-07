@@ -1,0 +1,18 @@
+{
+  "host": "127.0.0.1",
+  "port": 8740,
+  "publicUrl": "http://localhost:8740",
+  "timezone": "Europe/Berlin",
+  "allowedHosts": [],
+  "machines": [
+    { "name": "hub", "type": "local", "socket": "~/.local/state/longhall/agent.sock" },
+    { "name": "laptop", "type": "local", "socket": "~/.local/state/longhall/machines/laptop.sock" },
+    { "name": "devbox", "type": "ssh", "ssh": ["-i", "~/.ssh/id_ed25519", "dev@devbox.example.com"], "agentPath": "~/.local/share/longhall/agent.mjs", "node": "/usr/bin/node" }
+  ],
+  "notify": { "ntfy": { "topic": null, "server": "https://ntfy.sh", "clickBase": "http://localhost:8740" } },
+  "routineTickMs": 10000,
+  "cacheClearSuggestPct": 0.3,
+  "serviceExtraArgsAllowlist": [],
+  "limits": { "probeMachine": "hub", "probeMachines": { "openai": "hub" }, "probeEveryMin": 15 },
+  "dirAliases": { "exampleapp": ["EA", "ExampleApp"] }
+}

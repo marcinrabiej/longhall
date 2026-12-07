@@ -1,0 +1,15 @@
+{
+  "name": "builder",
+  "displayName": "Longhall - Builder",
+  "version": "0.2.0",
+  "description": "Longhall role: takes a well-defined programming task in the current project directory and delivers a reviewed change on a new git branch, with verification and a final report. Does not push, merge or deploy.",
+  "author": {
+    "name": "Longhall contributors"
+  },
+  "keywords": [
+    "longhall",
+    "role",
+    "builder"
+  ],
+  "license": "Apache-2.0"
+}

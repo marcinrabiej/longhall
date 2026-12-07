@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+// Run only against disposable wizard fixtures; never loads global E2E configuration.
+const [consent,p,peer,mcpSource]=process.argv.slice(2);
+assert.equal(consent,'--disposable','usage: node live-check.mjs --disposable HUB_ROOT PEER_ROOT MCP_SOURCE');
+assert.equal(JSON.parse(readFileSync(p+'/install.json')).name,'test-hub');
+const peerManifest=JSON.parse(readFileSync(peer+'/install.json'));
+assert.equal(peerManifest.name,'test-peer');
+const config=JSON.parse(readFileSync(p+'/config/server.json'));
+const token=readFileSync(peer+'/config/mcp-token','utf8').trim();
+const api=async(path,auth,body)=>fetch(`http://127.0.0.1:${config.port}`+path,{method:body?'POST':'GET',headers:{authorization:'Bearer '+auth,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+assert.equal((await api('/api/machines','invalid')).status,401);
+assert.equal((await api('/api/armory/nodes/test-peer/enroll',token,{confirm:true})).status,403);
+console.log('PASS: invalid token rejected; dispatcher cannot enroll');
+const a=spawnSync(p+'/bin/longhall',['hub-op','provision'],{input:JSON.stringify({name:'test-peer',installId:'11111111-1111-1111-1111-111111111111',localPort:peerManifest.port}),encoding:'utf8'});
+assert.notEqual(a.status,0);assert.match(a.stderr,/identity differs/);assert.equal(a.stdout,'');
+console.log('PASS: duplicate host name/foreign identity refused without credential output');
+const machines=await (await api('/api/machines',config.token)).json();
+assert.equal(machines.machines.length,2);assert.ok(machines.machines.every(x=>x.status==='online'));
+console.log('PASS: exactly two registered agents, both online');
+// Real MCP process and SDK, exercising the installed token and tunnel, not a stub.
+const {Client}=await import(mcpSource+'/node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js');
+const {StdioClientTransport}=await import(mcpSource+'/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js');
+const client=new Client({name:'installation-test',version:'1'});
+const transport=new StdioClientTransport({command:process.execPath,args:[peer+'/share/mcp.mjs'],env:{...process.env,LONGHALL_TOKEN_FILE:peer+'/config/mcp-token',LONGHALL_URL:`http://127.0.0.1:${peerManifest.port}`},stderr:'pipe'});
+await client.connect(transport);
+const result=await client.callTool({name:'sessions',arguments:{action:'list'}});
+assert.ok(!result.isError,JSON.stringify(result));
+assert.match(JSON.stringify(result),/test-peer/);
+await client.close();
+console.log('PASS: real installed MCP lists paired machines through SSH using its private token file');

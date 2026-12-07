@@ -1,0 +1,68 @@
+Shared host pairing follow-up, 2026-11-05
+No production deployment. No cloud host created for this follow-up.
+
+Server unit/integration tests
+✔ host and device codes share storage but cannot cross purposes (22.736ms)
+✔ host grant fixes permissions and identity, replay/expiry cannot rotate a token (4.143625ms)
+✔ failed token provisioning rolls back code consumption and audit writes (36.933084ms)
+✔ database and audit never store plaintext codes or service tokens (26.769875ms)
+✔ invalid grants and malformed exchanges fail before issuing credentials (18.88425ms)
+ℹ tests 116
+ℹ suites 0
+ℹ pass 116
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 16833.100625
+
+Wizard unit tests
+MCP registered: claude (new tool sessions only)
+MCP registered: codex (new tool sessions only)
+MCP registered: antigravity (new tool sessions only)
+MCP registered: claude (new tool sessions only)
+MCP registered: codex (new tool sessions only)
+MCP registered: antigravity (new tool sessions only)
+MCP registered: claude (new tool sessions only)
+✔ shell values cannot execute commands; paths reject broad roots and symlink traversal (13.460375ms)
+✔ atomic secret writes are private and refuse symlink overwrite (2.748792ms)
+✔ validation rejects SSH options, invalid identifiers and ports (0.699625ms)
+✔ launchd and systemd carry explicit isolation, restart and safely escaped arguments (0.472625ms)
+✔ MCP setup is repeatable for all tools; uninstall preserves unrelated edits (18.447584ms)
+✔ MCP never takes over another installation or destroys an edited registration (10.395625ms)
+✔ malformed or inline Codex config is refused without data loss (2.114666ms)
+✔ SSH pairing reuses identity and credentials, rejects takeover, and removal tolerates interruption (256.526167ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 382.770542
+
+Live isolated launchd + installed shared host code exchange
+PASS: isolated installation staged without starting a daemon
+PASS: real launchd bootstrap, agent RPC, hub registration, doctor; existing services unchanged
+PASS: installed host grant consumed once, audited, authorized read, revoked to HTTP 401
+PASS: launchd restarts both test services with new PIDs; doctor passes afterwards
+PASS: uninstall booted out test services and removed their plists/prefix; original services unchanged
+
+Isolated mobile browser regressions
+
+> longhall-e2e@0.13.0 test:mobile
+> node mobile-runner.mjs
+
+[2m[WebServer] [22m(node:31022) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[2m[WebServer] [22m(Use `node --trace-warnings ...` to show where the warning was created)
+
+Running 2 tests using 1 worker
+
+(node:31043) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:31043) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ✓  1 pairing.spec.ts:4:1 › panel QR → PWA pairing → message → confirmed approvals and questions → immediate disconnect (13.5s)
+  ✓  2 pairing.spec.ts:66:1 › read-only pairing and offline navigation never queue a write or cache private responses (403ms)
+
+  2 passed (15.1s)

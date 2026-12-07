@@ -1,0 +1,2 @@
+# Android release output (APK + metadata) from npm run build:release
+dist/

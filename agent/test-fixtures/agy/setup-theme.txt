@@ -1,0 +1,20 @@
+Welcome to Antigravity CLI!
+
+Choose your color scheme:        ╭────────────────────────────────────────╮
+                                │ > you: add a greeting function          │
+  > terminal                    │                                        │
+    light                       │   Here is the change:                   │
+    solarized light             │   3     import "fmt"                    │
+    colorblind-friendly light   │   4                                     │
+    dark                        │   5  -  func main() {                   │
+    solarized dark              │   5  +  func greet(name string) {       │
+    colorblind-friendly dark    │   6  +      fmt.Println(name)           │
+    tokyo night                 │   7     }                               │
+                                │                                        │
+                                │   · dim: press Enter to continue        │
+                                ╰────────────────────────────────────────╯
+
+    [Next]
+
+  ↑/↓ Navigate · enter Confirm
+                             Gemini 3.8 Flash · low · AI: Out of credits

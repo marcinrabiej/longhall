@@ -1,0 +1,43 @@
+tester@hub:~/.cache/longhall-agy/e2e$ agy --model gemini-3.8-flash-low --effort low --mode plan
+
+
+      ▄▀▀▄        Antigravity CLI 1.4.12
+     ▀▀▀▀▀▀       tester@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 3.8 Flash (Low)
+   ▄▀▀    ▀▀▄     ~/.cache/longhall-agy/e2e
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> /plan Reply with the single word: pong
+
+  pong                                                                                                                                                                          
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /                                                                                                                                                                             
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> /add-dir             Add a directory to the workspace                                                                                                                         
+  /agents              List available custom agents
+  /artifact            View and review artifacts
+  /btw                 Ask a side question without interrupting the current task
+  /changelog           Show release notes and changes
+   ↓ 42 more
+
+  ↑/↓ Navigate · enter Select · tab Complete
+esc to cancel                                                                                                                                      plan · Gemini 3.8 Flash · low
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

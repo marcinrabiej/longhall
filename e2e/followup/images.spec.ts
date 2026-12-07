@@ -1,0 +1,81 @@
+import { test, expect } from '@playwright/test';
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aVv0AAAAASUVORK5CYII=';
+for (const width of [1440, 320]) test(`Codex pasted images persist and send safely at ${width}px`, async ({ browser, baseURL }) => {
+  const ctx = await browser.newContext({ baseURL, viewport: { width, height: 900 } });
+  await ctx.addCookies([{ name: 'longhall_sid', value: 'synthetic-mobile-panel-session', url: baseURL!, httpOnly: true, sameSite: 'Strict' }]);
+  const page = await ctx.newPage();
+  const writes: any[] = [];
+  page.on('request', r => { if (r.method() === 'POST') writes.push({ path: new URL(r.url()).pathname, body: r.postDataJSON() }); });
+  const paste = async (target = '[data-testid="codex-composer"] textarea', kind = 'paste') => {
+    await page.locator(target).first().evaluate((el, { png, kind }) => {
+      const data = new DataTransfer(); data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'sample.png', { type: 'image/png' }));
+      el.dispatchEvent(kind === 'paste' ? new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }) : new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, { png, kind });
+  };
+  try {
+    await page.goto('/#/s/test-node/cx-working');
+    const input = page.getByTestId('codex-composer').locator('textarea');
+    await expect(page.getByTestId('dock-write')).toBeVisible(); await page.getByTestId('dock-write').click();
+    await expect(input).toBeVisible();
+    await paste('[data-testid="async-question"] textarea:first-of-type');
+    await expect(page.getByAltText('Attached image')).toHaveCount(0);
+    await paste(); await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    // Wait for IndexedDB to finish persisting before emulating a reload.
+    await expect.poll(() => page.evaluate(async () => {
+      return new Promise<number>(resolve => { const req = indexedDB.open('longhall-composer', 1); req.onsuccess = () => { const db = req.result; const tx = db.transaction('attachments', 'readonly'); const get = tx.objectStore('attachments').get('longhall-draft:test-node/cx-working'); get.onsuccess = () => resolve(get.result?.items?.length || 0); tx.oncomplete = () => db.close(); }; req.onerror = () => resolve(0); });
+    })).toBeGreaterThan(0);
+    await page.reload(); await expect(page.getByTestId('dock-write')).toBeVisible(); await page.getByTestId('dock-write').click(); await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    await input.fill('REJECT_STEER'); await input.press('Enter');
+    await expect(page.getByText(/Not sent: Codex rejected/)).toBeVisible();
+    await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    await input.fill('UNKNOWN_STEER'); await input.press('Enter');
+    await expect(page.getByText(/Delivery not confirmed:/)).toBeVisible();
+    await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    await input.fill('');
+    await expect(page.getByTestId('send-btn')).toBeEnabled();
+    await input.evaluate(el => { for (let i = 0; i < 2; i++) el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
+    await expect(page.getByText('Added to the running Codex turn', { exact: true })).toBeVisible();
+    await expect(page.getByAltText('Attached image')).toHaveCount(0);
+    const sends = writes.filter(x => x.path.endsWith('/send'));
+    expect(sends).toHaveLength(3);
+    expect(sends.at(-1).body).toEqual({ text: '', images: ['/synthetic/uploads/cx-working.png'], force: true, queue: true });
+    await paste('[data-testid="codex-composer"]', 'drop');
+    await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    while (await page.locator('.toast').count()) await page.locator('.toast').first().click();
+    await page.screenshot({ path: `screenshots/followup-images-${width}.png` });
+    const sentBeforeUploadFailure = writes.filter(x => x.path.endsWith('/send')).length;
+    await page.route('**/cx-working/upload', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'OFFLINE', message: 'Synthetic upload unavailable' } }) }));
+    await input.press('Enter'); await expect(page.getByText(/Not sent:.*Synthetic upload/)).toBeVisible();
+    await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    expect(writes.filter(x => x.path.endsWith('/send'))).toHaveLength(sentBeforeUploadFailure);
+    await page.unroute('**/cx-working/upload');
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/cx-working/send', async route => { await hold; await route.continue(); });
+    const started = page.waitForRequest(r => r.method() === 'POST' && r.url().endsWith('/cx-working/send'));
+    await input.fill('Image snapshot'); await input.press('Enter'); await started;
+    await paste(); await expect(page.getByAltText('Attached image')).toHaveCount(2);
+    release(); await expect(page.getByAltText('Attached image')).toHaveCount(1);
+    await page.unroute('**/cx-working/send');
+    await page.getByRole('button', { name: 'Remove image', exact: true }).click();
+    await expect(page.getByAltText('Attached image')).toHaveCount(0);
+    while (await page.locator('.toast').count()) await page.locator('.toast').first().click();
+    await page.goto(`/#/s/test-node/cx-queued-${width}`);
+    await expect(page.getByTestId('dock-write')).toBeVisible(); await page.getByTestId('dock-write').click();
+    await expect(input).toBeVisible(); await paste(); await input.press('Enter');
+    await expect(page.getByText(/Queued on the hub/).first()).toBeVisible();
+    await expect(page.getByTestId('session-inbox')).toContainText('1 image');
+    await expect(page.getByAltText('Attached image')).toHaveCount(0);
+    expect(writes.filter(x => /\/(respond|dialog|agy-decision)$/.test(x.path))).toHaveLength(0);
+    while (await page.locator('.toast').count()) await page.locator('.toast').first().click();
+    await page.getByTestId('inbox-cancel').click();
+    await page.goto('/#/s/test-node/cx-foreign');
+    await expect(page.getByTestId('readonly-note')).toBeVisible();
+    const before = writes.length;
+    await paste('body');
+    await expect(page.getByAltText('Attached image')).toHaveCount(0);
+    expect(writes).toHaveLength(before);
+    await expect(page.getByText('Automatic: the only available Jarl.', { exact: false })).toHaveCount(0);
+  } finally { await ctx.close(); }
+});

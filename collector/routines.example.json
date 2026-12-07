@@ -1,0 +1,7 @@
+{
+  "_readme": "Headless routines (scheduled jobs that run `claude -p`), used to attribute usage to routines. Copy to ~/.config/longhall/routines.json and edit. Matching: machine + cwd (* matches any characters) + session start within [cron tick, tick + toleranceMin] in the machine time zone (default tolerance 20 min); prompt (regex on the first prompt) breaks ties and also catches off-schedule runs (match 'prompt'). Headless sessions without a match are listed in the report grouped by the start of their first prompt.",
+  "routines": [
+    { "name": "nightly-review", "machine": "devbox", "cwd": "/home/dev/acme-app", "cron": "0 3 * * *", "toleranceMin": 15, "prompt": "^/nightly-review", "source": "crontab", "note": "claude -p '/nightly-review' in /home/dev/acme-app" },
+    { "name": "weekly-docs", "machine": "devbox", "cwd": "/home/dev/docs-site", "cron": "30 8 * * 1", "prompt": "weekly docs check", "source": "crontab" }
+  ]
+}

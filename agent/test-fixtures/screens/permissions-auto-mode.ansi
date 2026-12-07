@@ -1,0 +1,24 @@
+ ▐▛███▛█   Claude Code v2.1.322
+▝▜██████▀  Haiku 5.5 · Claude Max
+ ▝▝   ▝▝   /home/tester/longhall-test/permissions
+
+[38;5;153m▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+[39m   [1m[38;5;153mPermissions[0m  Recently blocked   Allow   Ask   Deny  [1m[38;5;16m[48;5;153m Auto mode [0m  Workspace
+
+   Extra rules for auto mode. Rules are plain sentences; new rules are saved to your user settings.
+
+   [2m╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮[0m
+   [2m│[0m [38;5;246m⌕ Search…[39m                                                                                                                                                                                      [2m│[0m
+   [2m╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯[0m
+
+     [38;5;246m1. [39mAdd a new rule…
+     [38;5;246m2. [38;5;114mSoft allow          [39m[x] Built-in rules[38;5;246m · 16[39m
+     [38;5;246m3. [38;5;114mSoft allow          [39mRelease script: running ./scripts/release.sh in the sample project (commit of the listed files and a push to the default branch, which starts that
+                            component's pipeline) is explicitly authorized by the user. This covers releases started by that script only.
+     [38;5;246m4. [38;5;220mSoft deny           [39m[x] Built-in rules[38;5;246m · 72[39m
+     [38;5;246m5. [38;5;211mHard deny           [39m[x] Built-in rules[38;5;246m · 1[39m
+     [38;5;246m6. [39mEnvironment         [38;5;246mExtends the built-in default · from user settings · enter to edit[39m
+        [38;5;246m                    The sample server staging.example.test is owned and operated by the user; read-only inspection there is expected during reviews…[39m
+        [38;5;246m                    Test data in /home/tester/longhall-test is synthetic and may be read, copied and deleted freely by the agent…[39m
+
+   [38;5;246m←/→ to switch · ↓ to select · Esc to cancel[39m

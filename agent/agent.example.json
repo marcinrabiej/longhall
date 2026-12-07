@@ -1,0 +1,25 @@
+{
+  "name": "laptop",
+  "directories": [
+    "~/dev/acme-app",
+    "~/dev/webshop"
+  ],
+  "permissionWaitSec": 86400,
+  "preToolUseQueue": [],
+  "roleMode": "append",
+  "codex": {
+    "enabled": true,
+    "appServer": "dedicated",
+    "listHours": 24
+  },
+  "limits": {
+    "agyPath": null
+  },
+  "antigravity": {
+    "enabled": true,
+    "listHours": 24
+  },
+  "dirAliases": {
+    "acme-app": ["AA", "Acme"]
+  }
+}

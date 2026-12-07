@@ -1,0 +1,274 @@
+import { providerCost } from './provider-cost.mjs';
+// Usage service: per session (agent `sessions.usage` + weights) and the weekly report (collector records from all machines).
+import type { ServerConfig } from './config.mjs';
+import type { Db } from './db.mjs';
+import { Hub, HttpError } from './hub.mjs';
+import { loadWeights, loadRoutines, priorCalib, sessionUsageSummary, buildUsageReport, windowSummary, Calib } from './usage.mjs';
+import { withSeparatePool, weekStartOf } from '../../collector/src/lib/weights.mjs';
+import { buildPeriods, mergePeriodStore, periodsView, type PeriodStore } from './periods.mjs';
+import { cacheState } from './cachestate.mjs';
+import { systemTimeZone } from './config.mjs';
+import { codexSessionUsage } from './codexsvc.mjs';
+
+/** Limit week history: 90 days of data (agent 0.7.0+ returns up to 120 days, older ones up to 60), then incremental from every computation. */
+const HISTORY_DAYS = 90;
+const HISTORY_MAX_AGE_MS = 24 * 3600e3;
+
+export class UsageService {
+  private reports = new Map<number, { at: number; data?: any; pending?: Promise<any> }>();
+  private weights;
+  private routines;
+  private tz: string;
+
+  constructor(private cfg: ServerConfig, private db: Db, private hub: Hub) {
+    this.weights = loadWeights(cfg.dataDir, cfg.weightsOverride ?? null);
+    if (typeof cfg.fableCountsTowardWeekly === 'boolean') this.weights = withSeparatePool(this.weights, cfg.fableCountsTowardWeekly);
+    this.routines = loadRoutines(cfg.routinesFile);
+    this.tz = cfg.timezone || systemTimeZone();
+  }
+
+  /** Prompt cache state of a session from transcript entries (calibration and weights as on the usage page). */
+  cacheStateOf(entries: any[], nowMs = Date.now()) {
+    return cacheState(entries, nowMs, this.weights, this.calib(), { suggestClearPct: typeof this.cfg.cacheClearSuggestPct === 'number' ? this.cfg.cacheClearSuggestPct : 0.3 });
+  }
+
+  calib(): Calib { return this.db.kvGet<Calib>('calibration') || priorCalib(this.weights); }
+
+  /**
+   * Start of the current limit week: anchor from the latest statusline reading (seven_day_resets_at, stored with the
+   * report), otherwise from weights.json (weekly.resetAnchorUtc).
+   */
+  weekStartMs(nowMs = Date.now()): number {
+    const anchor = this.db.kvGet<number>('week-reset-anchor') || Date.parse((this.weights.weekly as any).resetAnchorUtc || '');
+    return weekStartOf(anchor, nowMs);
+  }
+
+  /**
+   * Current 5-hour window (from the latest report): {start, end} or null. When the stored window has ended and the
+   * report is older than its end, the report is recomputed in the background (at most every 5 min) - a new window starts
+   * with the first message after the previous one ended, which only the data from all machines shows.
+   */
+  fiveHourCurrent(nowMs = Date.now()): { start: number; end: number; anchored: boolean; pending: boolean } | null {
+    const fh = this.db.kvGet<{ start: number; end: number; anchored: boolean; at: number } | null>('five-hour-current');
+    if (fh && fh.start <= nowMs && nowMs < fh.end) return { start: fh.start, end: fh.end, anchored: fh.anchored, pending: false };
+    const c = this.cached(7);
+    const dataAt = c?.at ?? 0;
+    const due = !fh || dataAt < fh.end;
+    if (due && !c?.pending && nowMs - this.fhKick > 5 * 60e3) { this.fhKick = nowMs; this.recompute(7).catch(() => {}); }
+    return null;
+  }
+  private fhKick = 0;
+
+  /** Start of the current Codex limit week (set by the server from the Codex limit meter). */
+  codexWeekStart: () => number | null = () => null;
+  /** 0.24.4: the reconciled limits of an account profile (set by the server from the limits store). */
+  profileLimits: (profile: string) => AccountLimit[] = () => [];
+
+  /** 0.24.4: the account profile a session runs on (from the machine's session list), null for the machine's own logins. */
+  private sessionProfile(machine: string, sessionId: string): string | null {
+    const s = this.hub.machines?.get(machine)?.sessions?.find((x: any) => x.sessionId === sessionId);
+    return typeof s?.profile === 'string' && s.profile && s.profile !== 'default' ? s.profile : null;
+  }
+
+  async session(machine: string, sessionId: string, actor: string) {
+    const sinceMs = this.weekStartMs();
+    let raw = await this.hub.call({ actor }, machine, 'sessions.usage', { sessionId, ...(Number.isFinite(sinceMs) ? { sinceMs } : {}) });
+    if (raw?.tool === 'antigravity') {
+      // Antigravity: tokens of the conversation's model steps only (Google plan limits are read from agy /usage)
+      return { machine, sessionId: raw.sessionId, tool: 'antigravity', agy: raw.agy ? { ...raw.agy, costs: undefined, cost: providerCost(raw.agy.costs) } : null };
+    }
+    if (raw?.tool === 'codex') {
+      // Codex: tokens only, the window is the Codex limit week (never Claude limit units)
+      const cws = this.codexWeekStart();
+      if (cws) raw = await this.hub.call({ actor }, machine, 'sessions.usage', { sessionId: raw.sessionId, sinceMs: cws });
+      const out = codexSessionUsage(raw, cws);
+      return { machine, ...out, sessionId: raw.sessionId };
+    }
+    const profile = this.sessionProfile(machine, raw?.sessionId || sessionId);
+    if (profile) return this.profileSession(machine, raw, profile, actor);
+    const cal = this.calib();
+    const s = sessionUsageSummary(raw, this.weights, cal);
+    // this session in the current 5-hour window (the second call is cheap: the agent counts incrementally and keeps messages in memory)
+    let fiveHour: any = null;
+    const fh = this.fiveHourCurrent();
+    if (fh) {
+      try {
+        const r2 = await this.hub.call({ actor }, machine, 'sessions.usage', { sessionId: raw.sessionId, sinceMs: fh.start });
+        if (r2.window) fiveHour = { ...windowSummary(r2.window, this.weights, cal), start: new Date(fh.start).toISOString(), end: new Date(fh.end).toISOString(), anchored: fh.anchored };
+      } catch { /* no 5-hour window */ }
+    }
+    const out = { ...s, fiveHour, fiveHourPending: !fh && !!this.reports.get(7)?.pending, weekEnd: Number.isFinite(sinceMs) ? new Date(sinceMs + 7 * 86400e3).toISOString() : null };
+    this.db.saveUsage(machine, raw.sessionId, out);
+    return { machine, sessionId: raw.sessionId, ...out };
+  }
+
+  /**
+   * 0.24.4: a Claude session of an account profile. Its week and 5-hour window are that account's (from the profile's
+   * own limit readings), never the machine owner's: before, a profile session was counted from the owner's reset and
+   * shown as % of the owner's calibrated Max week. The % stays empty - the LU calibration is the owner's account only.
+   */
+  private async profileSession(machine: string, raw: any, profile: string, actor: string) {
+    const win = profileWindows(this.profileLimits(profile));
+    // the first read counted from the owner's week: read again from the account's own week, or drop that window
+    raw = win.weekStartMs != null ? await this.hub.call({ actor }, machine, 'sessions.usage', { sessionId: raw.sessionId, sinceMs: win.weekStartMs }) : { ...raw, window: null };
+    const cal = this.calib();
+    const noPct = (x: any) => ({ ...x, pctWeekLu: null, pctWeekUsd: null });
+    const s = sessionUsageSummary(raw, this.weights, cal);
+    let fiveHour: any = null;
+    if (win.fiveHour) {
+      try {
+        const r2 = await this.hub.call({ actor }, machine, 'sessions.usage', { sessionId: raw.sessionId, sinceMs: win.fiveHour.start });
+        if (r2.window) fiveHour = { ...noPct(windowSummary(r2.window, this.weights, cal)), start: new Date(win.fiveHour.start).toISOString(), end: new Date(win.fiveHour.end).toISOString(), anchored: true };
+      } catch { /* no 5-hour window */ }
+    }
+    const out = {
+      ...noPct(s), week: s.week ? noPct(s.week) : null, fiveHour, fiveHourPending: false, profile,
+      weekEnd: win.weekEndMs != null ? new Date(win.weekEndMs).toISOString() : null,
+    };
+    this.db.saveUsage(machine, raw.sessionId, out);
+    return { machine, sessionId: raw.sessionId, ...out };
+  }
+
+  /** Limit week history store (kv `usage-periods`): closed periods without %, with the time of the last history computation. */
+  private periodStore(): { periods: PeriodStore; historyAt: number; historyFromMs: number | null } {
+    return this.db.kvGet('usage-periods') || { periods: {}, historyAt: 0, historyFromMs: null };
+  }
+  private historyPending: Promise<any> | null = null;
+  historyRunning(): boolean { return !!this.historyPending; }
+
+  /** History: a 90-day report from all machines, closed periods go to the store (complete ones replace incomplete ones). */
+  history(): Promise<{ periods: number; durationMs: number; fromMs: number }> {
+    if (this.historyPending) return this.historyPending;
+    const t0 = Date.now();
+    this.historyPending = this.fetchRaw(HISTORY_DAYS).then(({ records, rateLimits, errors, machines, days }) => {
+      const now = Date.now();
+      const fromMs = now - days * 86400e3;
+      const { periods } = buildPeriods({ records, rateLimits, machines, errors, dataFromMs: fromMs, untilMs: now, tz: this.tz }, this.weights, this.routines);
+      const st = this.periodStore();
+      const merged = mergePeriodStore(st.periods, periods, now);
+      this.db.kvSet('usage-periods', { periods: merged, historyAt: Object.keys(errors).length ? st.historyAt : now, historyFromMs: Math.min(st.historyFromMs ?? fromMs, fromMs) });
+      return { periods: periods.filter(p => p.end <= now).length, durationMs: Date.now() - t0, fromMs };
+    }).finally(() => { this.historyPending = null; });
+    return this.historyPending;
+  }
+
+  /** Limit periods for output: the current one from the latest computation + history from the store, with % by the calibration in use. */
+  private withPeriods(data: any) {
+    if (!data?.periods) return data;
+    const st = this.periodStore();
+    const cal = data.calibration?.inUse || this.calib();
+    const v = periodsView(data.periods.periods || [], st.periods, cal, Date.now());
+    return { ...data, periods: { anchorMs: data.periods.anchorMs, ...v, historyAt: st.historyAt ? new Date(st.historyAt).toISOString() : null, historyFromMs: st.historyFromMs, historyPending: !!this.historyPending } };
+  }
+
+  /** Result from memory or the database (the report survives a server restart, so the first visit does not start from scratch). */
+  private cached(days: number) {
+    let c = this.reports.get(days);
+    if (!c) {
+      const p = this.db.kvGet<{ at: number; data: any }>(`usage-report:${days}`);
+      if (p?.data) { c = { at: p.at, data: p.data }; this.reports.set(days, c); }
+    }
+    return c;
+  }
+
+  /** Background computation (parallel requests wait for the same computation); result in memory and in the database. */
+  recompute(days: number): Promise<any> {
+    const c = this.cached(days);
+    if (c?.pending) return c.pending;
+    const pending = this.compute(days).then(data => {
+      this.reports.set(days, { at: Date.now(), data });
+      try { this.db.kvSet(`usage-report:${days}`, { at: Date.now(), data }); } catch {}
+      return data;
+    }, e => { const cur = this.reports.get(days); if (cur) cur.pending = undefined; throw e; });
+    this.reports.set(days, { at: c?.at || 0, data: c?.data, pending });
+    return pending;
+  }
+
+  /**
+   * Report: the latest result right away (with its date and "refreshing" while a new one is computed in the background);
+   * a cold computation only when there is no result yet. refresh = recompute in the background; wait = wait for the new result (CLI, tests).
+   */
+  async report(days: number, refresh = false, wait = false): Promise<any> {
+    const c = this.cached(days);
+    const stale = !c?.data || Date.now() - c.at > 2 * 60e3;
+    if (!c?.data || wait) {
+      const data = await (refresh || !c?.data || stale ? this.recompute(days) : Promise.resolve(c.data));
+      return this.withPeriods({ ...data, cached: false, refreshing: false });
+    }
+    if (refresh || stale) this.recompute(days).catch(() => {});
+    const now = this.reports.get(days)!;
+    return this.withPeriods({ ...now.data, cached: true, cachedAt: new Date(now.at).toISOString(), refreshing: !!now.pending });
+  }
+
+  /** Warm-up: a 7-day report right after start and every 10 min in the background (the usage page opens with a ready result). */
+  warm(log: (m: string) => void = () => {}) {
+    const run = () => this.recompute(7).then(r => {
+      log(`usage: 7-day report ready (${r.records} records, ${r.durationMs} ms, calibration: ${r.calibration.inUse.label})`);
+      // limit week history: once a day (closed periods do not change; every computation adds the previous period)
+      if (Date.now() - this.periodStore().historyAt > HISTORY_MAX_AGE_MS && !this.historyPending) {
+        this.history().then(h => log(`usage: limit week history (${h.periods} periods, ${h.durationMs} ms)`), e => log(`usage: history: ${e.message}`));
+      }
+    }, e => log(`usage: ${e.message}`));
+    const t0 = setTimeout(run, 3000); t0.unref?.();
+    const t = setInterval(run, 10 * 60e3); t.unref?.();
+    return () => { clearTimeout(t0); clearInterval(t); };
+  }
+
+  /** Raw collector records and the limit % log from all online machines (`usage.report {raw}`, agent 0.7.0+: max 120 days). */
+  private async fetchRaw(days: number) {
+    const records: any[] = [];
+    const rateLimits: any[] = [];
+    const errors: Record<string, string> = {};
+    const machines: string[] = [];
+    let gotDays = days;
+    await Promise.all([...this.hub.machines.values()].map(async m => {
+      const name = m.def.name;
+      machines.push(name);
+      if (m.conn.status !== 'online') { errors[name] = `offline${m.conn.lastError ? ` (${m.conn.lastError})` : ''}`; return; }
+      try {
+        const r = await m.conn.call('usage.report', { days, raw: true }, 330e3);
+        // the agent may truncate the range (0.6.0: max 60 days, 0.7.0: 120) - data starts at the shortest range
+        if (typeof r.days === 'number' && r.days > 0) gotDays = Math.min(gotDays, r.days);
+        // machine name from the server config (the agent may use another one, e.g. the hostname)
+        for (const x of r.records || []) { x.machine = name; records.push(x); }
+        for (const x of r.rateLimits || []) rateLimits.push({ ...x, machine: name });
+      } catch (e: any) { errors[name] = String(e?.message || e); }
+    }));
+    if (!records.length && Object.keys(errors).length === machines.length) throw new HttpError(503, 'OFFLINE', `no data: ${Object.entries(errors).map(([k, v]) => `${k}: ${v}`).join('; ')}`);
+    return { records, rateLimits, errors, machines: machines.sort(), days: gotDays };
+  }
+
+  private async compute(days: number) {
+    const t0 = Date.now();
+    const { records, rateLimits, errors, machines } = await this.fetchRaw(days + 7);
+    const rep = buildUsageReport({ records, rateLimits, machines, errors, days, untilMs: Date.now(), tz: this.tz }, this.weights, this.routines);
+    if (!Object.keys(errors).length) this.db.kvSet('calibration', rep.calibration.inUse);
+    if (rep.currentWeek && Number.isFinite(rep.currentWeek.resetMs)) this.db.kvSet('week-reset-anchor', rep.currentWeek.resetMs);
+    // current 5-hour window (session panel) and closed weeks from complete data into history (the previous week is always whole)
+    const fc = rep.fiveHour.current;
+    this.db.kvSet('five-hour-current', fc ? { start: fc.start, end: fc.end, anchored: fc.anchored, at: Date.now() } : null);
+    if (!Object.keys(errors).length) {
+      const st = this.periodStore();
+      this.db.kvSet('usage-periods', { ...st, periods: mergePeriodStore(st.periods, rep.periods.periods.filter(p => p.complete), Date.now()) });
+    }
+    return { ...rep, durationMs: Date.now() - t0, records: records.length };
+  }
+}
+
+/** 0.24.4: a reconciled limit as the session usage needs it. */
+export interface AccountLimit { provider: string; limitId: string; resetsAt: string | null }
+
+/**
+ * 0.24.4: an account's Claude week and current 5-hour window from its own limit readings: the week runs for 7 days up to
+ * the weekly reset, the 5-hour window for 5 hours up to its reset (only while it runs).
+ */
+export function profileWindows(limits: AccountLimit[], nowMs = Date.now()): { weekStartMs: number | null; weekEndMs: number | null; fiveHour: { start: number; end: number } | null } {
+  const at = (id: string) => { const l = limits.find(x => x.provider === 'anthropic' && x.limitId === id); const t = l?.resetsAt ? Date.parse(l.resetsAt) : NaN; return Number.isFinite(t) ? t : null; };
+  const week = at('anthropic:week:all');
+  const fh = at('anthropic:5h');
+  return {
+    weekStartMs: week != null && week > nowMs ? week - 7 * 86400e3 : null,
+    weekEndMs: week != null && week > nowMs ? week : null,
+    fiveHour: fh != null && fh > nowMs && fh - 5 * 3600e3 <= nowMs ? { start: fh - 5 * 3600e3, end: fh } : null,
+  };
+}

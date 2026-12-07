@@ -1,0 +1,13 @@
+{
+  "name": "jarl",
+  "displayName": "Longhall - Jarl (Chief of Staff)",
+  "version": "0.3.0",
+  "description": "Chief of Staff coordinating sessions, orders and release follow-through. Configure personal preferences in a local role overlay.",
+  "keywords": [
+    "longhall",
+    "role",
+    "jarl",
+    "chief-of-staff"
+  ],
+  "license": "Apache-2.0"
+}
