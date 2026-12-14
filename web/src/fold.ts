@@ -107,13 +107,15 @@ export const errorsLabel = (n: number) => plural(n, 'error');
  * `memo` remembers which key each message id and call id got; a row reuses the key of any member it already had, so
  * keys survive both prepends (older entries) and appends (live entries). Keys stay unique within one render.
  */
-export function stabilizeKeys<I extends FoldItem>(rows: Row<I>[], memo: Map<string, string>): Row<I>[] {
+export function stabilizeKeys<I extends FoldItem>(rows: Row<I>[], memo: Map<string, string>, taken?: Set<string>): Row<I>[] {
+  // 0.26.23: `taken` = keys of the rows in front of these ones (convBuild.ts folds only the end of a conversation)
   const used = new Set<string>();
+  const has = taken ? (k: string) => used.has(k) || taken.has(k) : (k: string) => used.has(k);
   const pick = (ids: string[], fallback: string): string => {
     let key = fallback;
-    for (const id of ids) { const k = memo.get(id); if (k && !used.has(k)) { key = k; break; } }
-    if (used.has(key)) key = fallback;
-    for (let n = 2; used.has(key); n++) key = `${fallback}~${n}`;
+    for (const id of ids) { const k = memo.get(id); if (k && !has(k)) { key = k; break; } }
+    if (has(key)) key = fallback;
+    for (let n = 2; has(key); n++) key = `${fallback}~${n}`;
     used.add(key);
     for (const id of ids) if (!memo.has(id)) memo.set(id, key);
     return key;
@@ -123,5 +125,41 @@ export function stabilizeKeys<I extends FoldItem>(rows: Row<I>[], memo: Map<stri
     const key = pick(r.messageIds.map(m => `t:${m}`), r.key);
     const segs = r.segs.map(s => (s.kind === 'tools' ? { ...s, key: pick(s.calls.map(c => `c:${c.b.id || c.line}`), s.key) } : s));
     return { ...r, key, segs };
+  });
+}
+
+/** Deep equality of plain data (arrays, plain objects, primitives); the same object is equal without a look inside. */
+export function same(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!same(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b) || Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (a instanceof Set || a instanceof Map) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (!Object.prototype.hasOwnProperty.call(b, k) || !same((a as any)[k], (b as any)[k])) return false;
+  return true;
+}
+
+/**
+ * 0.26.23: every rebuild made new objects for every row and seg, so `memo` on the row views never held and one new
+ * entry re-rendered the whole conversation. A row (and a seg of a turn) deep-equal to the one with the same key in the
+ * previous build (`prev`: its rows by key) is that previous object. Blocks are the entries' own objects, so
+ * the comparison of an unchanged row stops at the first level that is the same object.
+ */
+export function reuseRows<I extends FoldItem>(rows: Row<I>[], prev: Map<string, Row<I>>): Row<I>[] {
+  return rows.map(r => {
+    const p = prev.get(r.key);
+    if (!p || p.kind !== r.kind) return r;
+    if (r.kind === 'item') return same((p as typeof r).it, r.it) ? p : r;
+    const pt = p as typeof r;
+    const old = new Map(pt.segs.map(s => [s.key, s]));
+    let kept = pt.segs.length === r.segs.length;
+    const segs = r.segs.map((s, i) => { const q = old.get(s.key); const v = q && q.kind === s.kind && same(q, s) ? q : s; if (v !== pt.segs[i]) kept = false; return v; });
+    return kept && pt.model === r.model && pt.time === r.time && same(pt.messageIds, r.messageIds) ? pt : { ...r, segs };
   });
 }

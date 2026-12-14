@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readSessionFile, fileKind, refusal, allowedRoots, resolveSessionPath, MAX_TEXT } from '../files.mjs';
+import { readSessionFile, readSessionRange, previewFile, fileKind, refusal, allowedRoots, resolveSessionPath, MAX_TEXT, MAX_BINARY, MAX_RANGE } from '../files.mjs';
 
 function home() {
   const h = realpathSync(mkdtempSync(join(tmpdir(), 'lh-files-home-')));
@@ -98,4 +98,37 @@ test('file preview: never keys, environment files, git internals, links out of t
   // the home itself is never a root (only folders inside it)
   assert.ok(!allowedRoots({ ...roots, cwd: h }).includes(h));
   assert.equal(refusal(join(dev, 'docs', 'plan.md'), allowedRoots(roots)), null);
+});
+
+test('0.27.7 file preview: films and sound - any size, read in parts up to MAX_RANGE, the same refusals', async () => {
+  const { h, dev, roots } = home();
+  assert.deepEqual(fileKind('/a/Promo.MP4'), { kind: 'video', mediaType: 'video/mp4' });
+  assert.equal(fileKind('/a/c.mov').mediaType, 'video/quicktime');
+  assert.equal(fileKind('/a/v.mp3').kind, 'audio');
+  // a film larger than the whole-file limit is not "too large": it plays in parts
+  const big = Buffer.alloc(MAX_BINARY + 3 * MAX_RANGE + 5);
+  for (let i = 0; i < big.length; i += 4096) big[i] = (i / 4096) & 0xff;
+  writeFileSync(join(dev, 'promo.mp4'), big);
+  const info = readSessionFile(join(dev, 'promo.mp4'), roots, false);
+  assert.equal(info.kind, 'video');
+  assert.equal(info.tooLarge, false);
+  const first = readSessionRange(join(dev, 'promo.mp4'), roots, 0, 1);
+  assert.deepEqual([first.start, first.end, Buffer.from(first.data, 'base64').length], [0, 1, 2]);
+  const open = readSessionRange(join(dev, 'promo.mp4'), roots, 4096 * 3, undefined);
+  assert.equal(open.end - open.start + 1, MAX_RANGE, 'an open range is cut at MAX_RANGE');
+  assert.equal(Buffer.from(open.data, 'base64')[0], 3, 'the bytes from the asked offset');
+  const tail = readSessionRange(join(dev, 'promo.mp4'), roots, big.length - 10, big.length + 100);
+  assert.deepEqual([tail.start, tail.end, tail.size], [big.length - 10, big.length - 1, big.length]);
+  assert.throws(() => readSessionRange(join(dev, 'promo.mp4'), roots, big.length, undefined), /outside the file/);
+  assert.throws(() => readSessionRange(join(dev, 'promo.mp4'), roots, -1, 5), /outside the file/);
+  assert.throws(() => readSessionRange(join(dev, 'promo.mp4'), roots, 10, 5), /end before its start/);
+  // only films and sound; never a refused place
+  assert.throws(() => readSessionRange(join(dev, 'notes.txt'), roots, 0, 10), /only a film or a sound file/);
+  writeFileSync(join(h, 'private', 'secret.mp4'), 'x');
+  assert.throws(() => readSessionRange(join(h, 'private', 'secret.mp4'), roots, 0, 0), /not shown/);
+  // through previewFile (the RPC path)
+  const viaRpc = await previewFile(join(dev, 'promo.mp4'), roots, { range: { start: 2, end: 3 } });
+  assert.deepEqual([viaRpc.start, viaRpc.end], [2, 3]);
+  // the whole file (download) keeps the limit
+  assert.throws(() => readSessionFile(join(dev, 'promo.mp4'), roots, true), /too large/);
 });

@@ -256,6 +256,7 @@ export function UsagePage({ onMenu }: { onMenu: () => void }) {
             <table className="t"><thead><tr><th>routine</th><th className="num">runs</th><th className="num">LU</th><th className="num">% week</th><th className="num">per run</th><th className="num">USD</th></tr></thead>
               <tbody>{data.routines.map((r: any) => <tr key={r.name}><td>{r.name}</td><td className="num">{r.runs}</td><td className="num">{fmtTok(r.lu)}</td><td className="num">{fmtPct(r.pctLu)}</td><td className="num">{fmtPct(r.runs ? r.pctLu / r.runs : 0)}</td><td className="num">{fmtUsd(r.usd)}</td></tr>)}</tbody></table>
           </div></>}
+          {(data.profiles || []).filter((p: any) => p.sessions?.length).map((p: any) => <ProfileSessions key={p.profile} p={p} days={days} known={known} />)}
         </div>}
       </section>}
 
@@ -269,6 +270,33 @@ export function UsagePage({ onMenu }: { onMenu: () => void }) {
       </section>}
     </div></div>
   );
+}
+
+/**
+ * 0.28.5: the sessions of an account profile (its own login on a machine) in that account's current week, with % of that
+ * account's week by its own calibration. The owner's tables above never include them.
+ */
+function ProfileSessions({ p, days, known }: { p: any; days: number; known: (m: string, sid: string) => boolean }) {
+  const cal = p.calibration;
+  const tip = <>Sessions that ran on the {p.profile} account profile. They count against that account's own limit, so they are left out of every table above.{' '}
+    {p.weekStart ? <>Its current week: {fmtTime(p.weekStart)} - {fmtTime(p.weekEnd)}{p.usedPct != null ? <>, {p.usedPct}% used{p.readingAt ? <> (reading {fmtTime(p.readingAt)})</> : null}</> : null}.</> : <>Its week is unknown (no current limit reading), so the last {plural(days, 'day')} are listed.</>}{' '}
+    {cal ? <>% of that account's week from its own calibration: 1% = {fmtTok(cal.luPerPercent)} LU{p.measured ? '' : ' (from an earlier reading)'}.</> : <>No calibration yet (it needs a weekly limit reading of at least 5%), so no %.</>}</>;
+  return <>
+    <h2 data-testid={`profile-sessions-${p.profile}`}>Sessions · account {p.profile} <Tip text={tip} wide /></h2>
+    <div className="box">
+      <div className="muted" style={{ fontSize: 13, marginBottom: 6 }}>{p.weekStart ? <>Week since {fmtTime(p.weekStart)}</> : <>Last {plural(days, 'day')}</>}: {fmtTok(p.lu)} LU{p.pctLu != null ? <> = {fmtPct(p.pctLu)} of the account's week</> : null}{p.usedPct != null ? <> · limit reading {p.usedPct}%</> : null} · {plural(p.sessionCount, 'session')}</div>
+      <table className="t">
+        <thead><tr><th>session</th><th>machine</th><th>directory</th><th className="num">LU</th><th className="num">% week</th><th className="num">USD</th><th>last</th></tr></thead>
+        <tbody>{p.sessions.map((s: any) => {
+          const k = known(s.machine, s.sessionId);
+          return <tr key={s.machine + s.sessionId} className={k ? 'click' : ''} onClick={() => k && go(href.session(s.machine, s.sessionId))}>
+            <td style={{ maxWidth: 320 }}>{s.label}</td><td>{s.machine}</td><td className="mono">{homeShort(s.project)}</td>
+            <td className="num">{fmtTok(s.lu)}</td><td className="num">{fmtPct(s.pctLu)}</td><td className="num">{fmtUsd(s.usd)}</td><td>{fmtTime(s.last)}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div>
+  </>;
 }
 
 function FiveHourRow({ w, max, cal, known }: { w: any; max: number; cal: any; known: (m: string, sid: string) => boolean }) {

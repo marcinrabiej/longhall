@@ -244,6 +244,10 @@ export function armoryItemLabel(item: string): string {
   if (item === 'antigravityMd') return 'Antigravity GEMINI.md';
   if (item.startsWith('codex-skill:')) return `Codex skill ${item.slice('codex-skill:'.length)}`;
   if (item.startsWith('antigravity-skill:')) return `Antigravity skill ${item.slice('antigravity-skill:'.length)}`;
+  // 0.27.0: armory agents (custom subagents), one item per tool
+  if (item.startsWith('codex-agent:')) return `Codex agent ${item.slice('codex-agent:'.length)}`;
+  if (item.startsWith('antigravity-agent:')) return `Antigravity agent ${item.slice('antigravity-agent:'.length)}`;
+  if (item.startsWith('agent:')) return `Claude Code agent ${item.slice('agent:'.length)}`;
   const m = /^mcp:([a-z]+):(.+)$/.exec(item);
   if (m) return `${ARMORY_TOOL_LABEL[m[1]] || m[1]} MCP server ${m[2]}`;
   return item;

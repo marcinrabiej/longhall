@@ -16,6 +16,7 @@ import { TeamsTab } from './Teams';
 import { ArmoriesTab, HistoryTab } from './Registry';
 import { ProposalsTab, autoWindow, needsClick, useOpenProposals, usePendingDeploy, type PendingDeploy } from './Proposals';
 import { NodePreview } from './Preview';
+import { ArmoryActionBar } from './ActionBar';
 import { useEffect, useState, type ReactNode } from 'react';
 import { cls, fmtTime } from '../../util';
 import { api } from '../../api';
@@ -66,6 +67,8 @@ export function ArmoryPage({ tab, sub, onMenu }: { tab: string; sub?: string; on
     <div className="page" data-testid="armory-page"><div className="page-inner armory-inner">
       <div className="row"><button className="btn ghost icon only-mobile" onClick={onMenu}><Menu size={18} /></button><h1 className="grow"><Shield size={18} style={{ verticalAlign: -3 }} /> Armory</h1></div>
       <p className="lead">What Longhall writes into the agent tools ({toolsOf(o).map(t => t.label).join(', ')}) on every machine. Files inside project repositories are not managed here.</p>
+      {/* 0.27.1: what waits for you, with Deploy all and Approve all, above every section */}
+      <ArmoryActionBar pend={pend} onChanged={changed} />
       <div className="armory-layout">
         <nav className="armory-nav" role="tablist" data-testid="armory-tabs" aria-label="Armory sections">
           {GROUPS.map((g, gi) => (

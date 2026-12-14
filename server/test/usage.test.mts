@@ -164,7 +164,7 @@ test('5-hour windows from all machines: current window, top sessions, windows fr
   assert.equal(windowSummary({ sinceMs: 0, main: { 'claude-opus-5': { msgs: 1, in: 10, cw5: 0, cw1h: 0, cr: 0, out: 0, think: 0 } }, subagents: {}, messages: 1 }, w, priorCalib(w)).lu, 10);
 });
 
-test('profile session usage (0.24.4): the account profile\'s own week and 5-hour window, never the owner\'s reset, and no owner-calibrated %', async (tc) => {
+test('profile session usage (0.24.4): the account profile\'s own week and 5-hour window, never the owner\'s reset, and no % without that account\'s calibration', async (tc) => {
   const { UsageService, profileWindows } = await import('../src/usagesvc.mjs');
   const NOW = Date.parse('2026-12-02T17:00:00Z');
   // the service reads the clock: pin it inside the profile's 5-hour window (the test failed after 19:00 UTC that day)
@@ -205,4 +205,92 @@ test('profile session usage (0.24.4): the account profile\'s own week and 5-hour
   assert.equal(o.profile, undefined);
   assert.equal(typeof o.week.pctWeekLu, 'number');
   assert.equal(calls[0][1].sinceMs != null, true);
+});
+
+// ---------- account profiles (0.28.5) ----------
+import { profileCalibration, buildProfileUsage, isOwnerRecord, PROFILE_CALIB_MIN_PCT } from '../src/usage.mjs';
+
+const prMsg = (sid: string, id: string, ts: string, inTok: number, profile?: string) => ({ t: 'msg', machine: 'mac', sid, agentId: null, file: 'main', id, iter: 0, ts, model: 'claude-opus-5', entrypoint: 'cli', sidechain: false, speed: 'standard', tier: 'standard', in: inTok, cw5: 0, cw1h: 0, cr: 0, out: 0, think: 0, gapSec: null, ...(profile ? { profile } : {}) });
+const prSess = (sid: string, title: string, profile?: string) => ({ t: 'session', machine: 'mac', sid, agentId: null, file: 'main', projectDir: '-p', cwd: '/home/dev/shop', entrypoint: 'cli', version: null, title, firstPrompt: null, agentType: null, agentDesc: null, start: null, end: null, msgsInWindow: 1, ...(profile ? { profile } : {}) });
+// the work account's week: reset 8 Dec 01:00 UTC, so the week started 1 Dec 01:00
+const PNOW = Date.parse('2026-12-03T12:00:00Z');
+const plim = (usedPct: number | null, at = '2026-12-03T10:00:00.000Z', extra: any = {}) => [{ provider: 'anthropic', limitId: 'anthropic:week:all', resetsAt: '2026-12-08T01:00:00.000Z', usedPct, state: 'ok', value: usedPct == null ? null : { usedPct, at }, fresh: { at }, ...extra }];
+
+test('profile calibration (0.28.5): the profile\'s LU in its week up to the reading / its weekly %, with a floor', () => {
+  const recs: any[] = [
+    prMsg('p1', 'a', '2026-12-02T10:00:00Z', 600000, 'work'),
+    prMsg('p2', 'b', '2026-12-03T09:00:00Z', 400000, 'work'),
+    prMsg('p2', 'late', '2026-12-03T11:00:00Z', 777777, 'work'), // after the reading: not in the calibration
+    prMsg('p0', 'prev', '2026-11-30T10:00:00Z', 999999, 'work'), // previous week
+    prMsg('o1', 'own', '2026-12-02T10:00:00Z', 5000000), // the owner's
+    prMsg('x1', 'other', '2026-12-02T10:00:00Z', 5000000, 'home'), // another profile
+  ];
+  const c = profileCalibration('work', recs, plim(10) as any, w, PNOW)!;
+  assert.equal(c.source, 'measured');
+  assert.equal(c.luPerPercent, 1000000 / 10);
+  assert.ok(c.usdPerPercent > 0);
+  assert.equal(c.at, '2026-12-03T10:00:00.000Z');
+  // no reading, too small a %, an expired window, an unknown week, no LU before the reading: none
+  assert.equal(profileCalibration('work', recs, [], w, PNOW), null);
+  assert.equal(profileCalibration('work', recs, plim(PROFILE_CALIB_MIN_PCT - 1) as any, w, PNOW), null);
+  assert.equal(profileCalibration('work', recs, plim(null) as any, w, PNOW), null);
+  assert.equal(profileCalibration('work', recs, plim(10, undefined, { state: 'expired' }) as any, w, PNOW), null);
+  assert.equal(profileCalibration('work', recs, plim(10) as any, w, Date.parse('2026-12-09T00:00:00Z')), null);
+  assert.equal(profileCalibration('work', recs, plim(10, '2026-12-01T05:00:00.000Z') as any, w, PNOW), null);
+  // without a reading time: counted up to now
+  assert.equal(profileCalibration('work', recs, [{ ...plim(10)[0], value: null, fresh: null }] as any, w, PNOW)!.luPerPercent, (1000000 + 777777) / 10);
+});
+
+test('usage report (0.28.5): the owner\'s tables, periods and calibration ignore profile records; profiles get their own box', () => {
+  const owner: any[] = [prSess('o1', 'Owner'), prMsg('o1', 'm1', '2026-12-02T10:00:00Z', 1000), prMsg('o1', 'm2', '2026-12-03T09:00:00Z', 3000)];
+  const prof: any[] = [prSess('p1', 'Work A', 'work'), prSess('p2', 'Work B', 'work'), prMsg('p1', 'w1', '2026-12-02T10:00:00Z', 600000, 'work'), prMsg('p2', 'w2', '2026-12-03T09:00:00Z', 400000, 'work'), prMsg('p2', 'w3', '2026-12-03T11:00:00Z', 100000, 'work'),
+    { t: 'limit', machine: 'mac', sid: 'p1', ts: '2026-12-03T09:30:00Z', text: 'You\'ve hit your weekly limit', profile: 'work' }];
+  const reset = Date.parse('2026-12-07T10:00:00Z') / 1000;
+  const rate = [{ ts: '2026-12-03T11:00:00Z', machine: 'mac', seven_day_pct: 7, seven_day_resets_at: reset }] as any;
+  const base = { rateLimits: rate, machines: ['mac'], errors: {}, days: 7, untilMs: PNOW, tz: 'UTC' };
+  const r0 = buildUsageReport({ ...base, records: owner }, w, []);
+  const r1 = buildUsageReport({ ...base, records: [...owner, ...prof], profileLimits: p => (p === 'work' ? plim(10) as any : []) }, w, []);
+  // computedAt is the wall clock of each build: the two reports may differ by a millisecond
+  const strip = (r: any) => JSON.stringify({ ...r, profiles: undefined }, (k, v) => (k === 'computedAt' ? undefined : v));
+  assert.equal(strip(r1), strip(r0), 'every owner number is the same with and without profile records');
+  assert.equal(r1.total.lu, 4000);
+  assert.deepEqual(r0.profiles, []);
+  assert.equal(r1.profiles.length, 1);
+  const p = r1.profiles[0];
+  assert.deepEqual([p.profile, p.weekStart, p.weekEnd, p.usedPct, p.measured], ['work', '2026-12-01T01:00:00.000Z', '2026-12-08T01:00:00.000Z', 10, true]);
+  assert.equal(p.calibration!.luPerPercent, 100000);
+  assert.deepEqual(p.sessions.map((s: any) => [s.sessionId, s.label, s.lu]), [['p1', 'Work A', 600000], ['p2', 'Work B', 500000]]);
+  assert.ok(Math.abs(p.sessions[0].pctLu! - 6) < 1e-9 && Math.abs(p.sessions[1].pctLu! - 5) < 1e-9);
+  assert.ok(Math.abs(p.pctLu! - 11) < 1e-9);
+  assert.equal(isOwnerRecord(prof[2]), false);
+  assert.equal(isOwnerRecord(owner[1]), true);
+  // no reading of the account: the stored calibration stays in use; without one there is no %
+  const stored = { work: { luPerPercent: 200000, usdPerPercent: 1, source: 'measured', label: 'x', at: null } };
+  const q = buildProfileUsage([...owner, ...prof], () => [], stored, w, PNOW - 7 * 86400e3, PNOW)[0];
+  assert.deepEqual([q.weekStart, q.measured, q.calibration?.luPerPercent, q.sessions[0].pctLu], [null, false, 200000, 3]);
+  assert.equal(buildProfileUsage(prof, () => [], {}, w, PNOW - 7 * 86400e3, PNOW)[0].sessions[0].pctLu, null);
+});
+
+test('profile session usage (0.28.5): % of the account\'s own week by its calibration, for the week, the 5-hour window and the lifetime', async (tc) => {
+  const { UsageService } = await import('../src/usagesvc.mjs');
+  const NOW = Date.parse('2026-12-02T17:00:00Z');
+  tc.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const lim = [
+    { provider: 'anthropic', limitId: 'anthropic:week:all', resetsAt: '2026-12-08T01:00:00.000Z' },
+    { provider: 'anthropic', limitId: 'anthropic:5h', resetsAt: '2026-12-02T19:00:00.000Z' },
+  ];
+  const t = { msgs: 1, in: 50000, cw5: 0, cw1h: 0, cr: 0, out: 0, think: 0 };
+  const hub: any = {
+    machines: new Map([['mac', { sessions: [{ sessionId: 'p1', profile: 'second' }] }]]),
+    call: async (_a: any, _m: string, _method: string, p: any) => ({ sessionId: p.sessionId, main: { 'claude-opus-5': t }, subagents: {}, messages: 1, window: p.sinceMs != null ? { sinceMs: p.sinceMs, main: { 'claude-opus-5': t }, subagents: {}, messages: 1 } : null }),
+  };
+  const cal = { luPerPercent: 100000, usdPerPercent: 2, source: 'measured', label: 'second account: 10%', at: '2026-12-02T16:00:00.000Z' };
+  const db: any = { kvGet: (k: string) => (k === 'profile-calibration' ? { second: cal } : null), saveUsage: () => {} };
+  const svc = new UsageService({ dataDir: collectorDir, timezone: 'UTC' } as any, db, hub);
+  svc.profileLimits = () => lim as any;
+  const r: any = await svc.session('mac', 'p1', 'test');
+  assert.equal(r.profile, 'second');
+  assert.deepEqual([r.week.pctWeekLu, r.fiveHour.pctWeekLu, r.pctWeekLu], [0.5, 0.5, 0.5]);
+  assert.equal(r.calibration.label, 'second account: 10%');
+  assert.equal(svc.profileCalib('nobody'), null);
 });

@@ -34,7 +34,7 @@ const work = mkdtempSync(join(tmpdir(), 'longhall-steps-cwd-'));
 
 test('feature routine-steps and version 0.15.4', () => {
   assert.ok(FEATURES.includes('routine-steps') && FEATURES.includes('routine-sessions'));
-  assert.equal(AGENT_VERSION, '0.26.20');
+  assert.equal(AGENT_VERSION, '0.28.8');
 });
 
 test('step params: the routine marker is required, command and timeout bounded, environment validated', () => {
@@ -131,7 +131,7 @@ test('restart of a routine run keeps skip-permissions, its rules and environment
   assert.equal(r.started, true);
   assert.equal(r.skipPermissions, true);
   assert.equal(r.notes, undefined);
-  assert.match(r.command, /^env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR EXAMPLEAPP_SCHEDULER_HOST=0 \/opt\/claude --resume s-1 /);
+  assert.match(r.command, /^env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 EXAMPLEAPP_SCHEDULER_HOST=0 \/opt\/claude --resume s-1 /);
   assert.match(r.command, /--dangerously-skip-permissions/);
   assert.match(r.command, /--model opus/);
   const rec = a.loadRecipe('s-1')!;

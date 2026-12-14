@@ -5,7 +5,7 @@
 // timeout, cleanup of leftover `lh-probe-*` sessions) hold even when several servers call the same agent.
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { LimitReading, compactReadings, statuslineReadings, validReading, PROVIDERS } from './model.mjs';
+import { LimitReading, compactReadings, markRepeats, statuslineReadings, validReading, PROVIDERS } from './model.mjs';
 import { TmuxFn, Tty, ProbeEnv, ProbeOutcome, ProbeError, PROBE_PREFIX, openTmuxTty, cleanupProbeSessions } from './tui.mjs';
 import { probeClaude } from './claude.mjs';
 import { profileEnv, profileAgyArgs, ensureProfile, DEFAULT_PROFILE } from '../profiles.mjs';
@@ -96,7 +96,7 @@ export class LimitsAgent {
   /** Everything this machine knows about plan limits right now (no probe is started). */
   readings(p: { days?: number } = {}) {
     const sinceMs = this.now() - Math.max(1, Math.min(Number(p.days) || STATUSLINE_DAYS, 30)) * 86400e3;
-    const all: LimitReading[] = [...this.statuslineReadings(sinceMs)];
+    const all: LimitReading[] = markRepeats(this.statuslineReadings(sinceMs));
     try { all.push(...this.d.codex.readings().filter(r => Date.parse(r.at) >= sinceMs)); } catch (e: any) { this.d.log?.(`limits: codex readings: ${e.message}`); }
     const probes: Record<string, ProbeState & { running: boolean }> = {};
     for (const prov of PROVIDERS) {

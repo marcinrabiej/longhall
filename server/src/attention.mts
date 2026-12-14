@@ -179,18 +179,19 @@ export class AttentionWaiters {
 }
 
 /**
- * 0.26.19 (owner, 7.12: four questions, no phone or watch alert): "quiet while at the computer" holds a waiting item at
- * most this long. An open panel with any input (a mouse passing over it during a call) kept the desk "active" for as
- * long as the user sat there, so a question never rang. After this the phones alert even while the panel has input.
+ * 0.26.24 (owner, 7.12: "the phone alerts although I work on the Mac"): "quiet while at the computer" holds the phones'
+ * alerts for as long as the panel reports input - no cap. 0.26.19 capped the hold at 60 s per waiting item, taking the
+ * missed alerts of 7.12 for a panel that stayed "active"; they came from the phone app refusing its own background link
+ * (fixed in 0.26.23), and with the link working the cap rang the phone 3-22 s after the user's last input. A hold longer
+ * than this is only logged (which panel kept the desk active), the phones still stay quiet.
  */
-export const DESK_HOLD_MAX_MS = 60_000;
+export const DESK_HOLD_LOG_MS = 10 * 60_000;
 
-/** Whether the desk holds alerts now, until when (ms; Infinity = not held) and whether a waiting item outgrew the hold. */
+/** Whether the desk holds alerts now, until when (ms; Infinity = not held) and whether a held item is older than DESK_HOLD_LOG_MS. */
 export function deskHold(deskActiveAt: number, quietMs: number, items: { since: string }[], now = Date.now()): { quiet: boolean; until: number; overdue: boolean } {
   if (quietMs <= 0 || now - deskActiveAt >= quietMs) return { quiet: false, until: Infinity, overdue: false };
   const oldest = Math.min(...items.map(i => Date.parse(i.since)).filter(Number.isFinite));
-  if (Number.isFinite(oldest) && oldest + DESK_HOLD_MAX_MS <= now) return { quiet: false, until: Infinity, overdue: true };
-  return { quiet: true, until: Math.min(deskActiveAt + quietMs, Number.isFinite(oldest) ? oldest + DESK_HOLD_MAX_MS : Infinity), overdue: false };
+  return { quiet: true, until: deskActiveAt + quietMs, overdue: Number.isFinite(oldest) && oldest + DESK_HOLD_LOG_MS <= now };
 }
 
 /** "Longhall.app", "Chrome", "Safari", "Firefox" or "browser" - which panel reported input (for the log, no details). */

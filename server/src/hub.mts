@@ -19,10 +19,10 @@ export class HttpError extends Error {
 const FOLLOW_UP_METHODS = new Set(['sessions.create', 'sessions.restart', 'sessions.clear', 'sessions.kill', 'sessions.rename']);
 /** 0.24.0: id of a machine's own logins (agent/src/profiles.mts). */
 export const DEFAULT_PROFILE = 'default';
-export const WRITE_METHODS = new Set(['sessions.reveal', 'profiles.create', 'profiles.rename', 'profiles.remove', 'profiles.login', 'sessions.send', 'sessions.clearDraft', 'sessions.interrupt', 'sessions.set', 'sessions.restart', 'sessions.kill', 'sessions.create', 'sessions.answerDialog', 'sessions.agyRespond', 'sessions.clear', 'sessions.rename', 'sessions.upload', 'permissions.respond', 'mcp.add', 'mcp.remove', 'worktree.remove',
+export const WRITE_METHODS = new Set(['sessions.reveal', 'sessions.stopBackground', 'profiles.create', 'profiles.rename', 'profiles.remove', 'profiles.login', 'sessions.send', 'sessions.clearDraft', 'sessions.interrupt', 'sessions.set', 'sessions.restart', 'sessions.kill', 'sessions.create', 'sessions.answerDialog', 'sessions.agyRespond', 'sessions.clear', 'sessions.rename', 'sessions.upload', 'permissions.respond', 'mcp.add', 'mcp.remove', 'worktree.remove',
   'armory.apply', 'armory.enroll', 'armory.unenroll', 'armory.fs.write', 'armory.fs.remove', 'armory.git', 'armory.mcp.adopt', 'armory.skill.remove', 'armory.projectSkills.write', 'armory.projectSkills.remove', 'armory.projectSkills.commit', 'armory.projectSkills.link', 'armory.libraryRepo.prepare', 'armory.import.fetch', 'armory.libraryCopy.replace', 'projects.clone', 'projects.setDirectories', 'projects.mkdir', 'projects.addRemote', 'limits.probe', 'routines.exec', 'roles.overlay.write']);
 /** Armory methods (agent protocol 2, 0.10.0): only for agents that report protocol >= 2. */
-export const ARMORY_METHODS = new Set(['inventory.get', 'armory.status', 'armory.preview', 'armory.nodeFiles', 'armory.fs.tree', 'armory.fs.read', 'armory.apply', 'armory.enroll', 'armory.unenroll', 'armory.fs.write', 'armory.fs.remove', 'armory.git', 'armory.mcp.extract', 'armory.mcp.adopt', 'armory.skill.remove', 'armory.projectSkills.list', 'armory.projectSkills.read', 'armory.projectSkills.write', 'armory.projectSkills.remove', 'armory.projectSkills.commit', 'armory.projectSkills.link', 'armory.libraryRepo.status', 'armory.libraryRepo.read', 'armory.libraryRepo.prepare', 'armory.import.fetch', 'armory.libraryCopy.replace']);
+export const ARMORY_METHODS = new Set(['inventory.get', 'armory.status', 'armory.preview', 'armory.nodeFiles', 'armory.fs.tree', 'armory.fs.read', 'armory.apply', 'armory.enroll', 'armory.unenroll', 'armory.fs.write', 'armory.fs.remove', 'armory.git', 'armory.mcp.extract', 'armory.mcp.adopt', 'armory.skill.remove', 'armory.projectSkills.list', 'armory.projectSkills.read', 'armory.projectSkills.write', 'armory.projectSkills.remove', 'armory.projectSkills.commit', 'armory.projectSkills.link', 'armory.libraryRepo.status', 'armory.libraryRepo.read', 'armory.libraryRepo.prepare', 'armory.import.fetch', 'armory.libraryCopy.replace', 'armory.projectAgents.list', 'armory.projectAgents.read']);
 export const ARMORY_PROTOCOL = 2;
 /** Codex tool adapter methods (agent protocol 3, 0.11.0): only for agents that report protocol >= 3. */
 export const CODEX_METHODS = new Set(['codex.status', 'codex.limits', 'codex.models', 'codex.usage']);
@@ -157,11 +157,11 @@ export function armoryAvailable(info: any): { available: boolean; reason: string
   return { available: false, reason: `agent ${info.agentVersion || '(unknown version)'} does not support the armory - upgrade the agent to 0.10.0 or newer` };
 }
 /** Writing to a session: an unmanaged session requires an explicit confirm (the user's decision in a dialog). */
-export const CONFIRM_UNMANAGED = new Set(['sessions.send', 'sessions.clearDraft', 'sessions.interrupt', 'sessions.set', 'sessions.restart', 'sessions.answerDialog', 'sessions.clear', 'sessions.rename']);
+export const CONFIRM_UNMANAGED = new Set(['sessions.stopBackground', 'sessions.send', 'sessions.clearDraft', 'sessions.interrupt', 'sessions.set', 'sessions.restart', 'sessions.answerDialog', 'sessions.clear', 'sessions.rename']);
 /** Methods writing to an existing session - a service token only for sessions created by Longhall (not adopted ones). */
-export const SESSION_WRITE = new Set(['sessions.send', 'sessions.clearDraft', 'sessions.interrupt', 'sessions.set', 'sessions.restart', 'sessions.kill', 'worktree.remove', 'sessions.clear', 'sessions.rename']);
+export const SESSION_WRITE = new Set(['sessions.stopBackground', 'sessions.send', 'sessions.clearDraft', 'sessions.interrupt', 'sessions.set', 'sessions.restart', 'sessions.kill', 'worktree.remove', 'sessions.clear', 'sessions.rename']);
 /** Never for a service token (the dispatcher does not decide permissions or TUI dialogs, does not change directory MCP and does not enroll nodes). */
-export const SERVICE_FORBIDDEN = new Set(['permissions.respond', 'sessions.answerDialog', 'mcp.add', 'mcp.remove', 'armory.enroll', 'armory.unenroll', 'roles.overlay.write',
+export const SERVICE_FORBIDDEN = new Set(['sessions.stopBackground', 'permissions.respond', 'sessions.answerDialog', 'mcp.add', 'mcp.remove', 'armory.enroll', 'armory.unenroll', 'roles.overlay.write',
   // 0.23.30: a new folder and a git remote of a local project are the user's choice in the panel (Projects)
   'projects.mkdir', 'projects.addRemote']);
 /**
@@ -176,7 +176,7 @@ export const SERVICE_FORBIDDEN_FLAG = /^--(allowed-?tools|disallowed-?tools|tool
 /** Internal hook methods - never from outside. */
 const BLOCKED = new Set(['hook.event', 'hook.statusline']);
 export const READ_METHODS = new Set(['profiles.list', 'antigravity.models', 'codex.status', 'codex.limits', 'codex.models', 'codex.usage', 'machine.info', 'claude.auth', 'engines.status', 'dirs.list', 'roles.list', 'roles.readFile', 'roles.skillFiles', 'roles.overlay.read', 'limits.latest', 'limits.readings', 'worktree.status', 'sessions.list', 'sessions.get', 'sessions.history', 'sessions.capture', 'sessions.usage', 'sessions.image', 'sessions.file', 'sessions.dialog', 'permissions.list', 'mcp.list', 'usage.report', 'ping',
-  'inventory.get', 'armory.status', 'armory.preview', 'armory.nodeFiles', 'armory.fs.tree', 'armory.fs.read', 'armory.mcp.extract', 'armory.projectSkills.list', 'armory.projectSkills.read', 'armory.libraryRepo.status', 'armory.libraryRepo.read', 'projects.scan', 'projects.jobs', 'projects.dirs']);
+  'inventory.get', 'armory.status', 'armory.preview', 'armory.nodeFiles', 'armory.fs.tree', 'armory.fs.read', 'armory.mcp.extract', 'armory.projectSkills.list', 'armory.projectSkills.read', 'armory.libraryRepo.status', 'armory.libraryRepo.read', 'armory.projectAgents.list', 'armory.projectAgents.read', 'projects.scan', 'projects.jobs', 'projects.dirs']);
 
 const TIMEOUTS: Record<string, number> = {
   'sessions.create': 180e3, 'sessions.restart': 420e3, 'sessions.set': 60e3, 'permissions.respond': 120e3, 'sessions.clear': 60e3, 'sessions.rename': 60e3, 'mcp.list': 150e3, 'mcp.add': 60e3, 'mcp.remove': 60e3,
@@ -463,6 +463,11 @@ export class Hub extends EventEmitter {
         break;
       case 'permission.resolved':
         m.perms.delete(p.id);
+        // 0.26.21: an answered request's terminal dialog stays in the cached session until the next list: the tree had no
+        // request but a dialog for a moment, and clients took it for a new terminal question (the phone asked again).
+        // The agent's next list (it hides the just-answered dialog) overwrites the node; a dialog that stays comes back.
+        if (['allow', 'allow_always', 'deny'].includes(p.decision) && p.sessionId && ![...m.perms.values()].some(r => r.sessionId === p.sessionId))
+          m.sessions = m.sessions.map(s => s.sessionId === p.sessionId && s.dialog ? { ...s, dialog: null, expiredRequest: null, dialogLead: null } : s);
         this.emit('event', { type: 'permission.resolved', machine, ...p });
         this.emitMachine(m);
         this.refreshSoon(m);
@@ -538,12 +543,13 @@ export class Hub extends EventEmitter {
     // the team MCP config is the hub's own (workerFor) - never taken from a caller (it names a command to run)
     delete params.workerMcp;
     if (params.recipe && typeof params.recipe === 'object') { params.recipe = { ...params.recipe }; delete params.recipe.workerMcp; }
-    // 0.24.0: account profiles - a new session without a profile starts on the machine's active profile; the
-    // coordinator (Jarl) stays on the default profile, a routine run brings its own (routinesvc)
+    // 0.24.0: account profiles - a new session without a profile starts on the machine's active profile; a routine run
+    // brings its own (routinesvc). 0.27.8 (owner, 9.12.2026: a new Jarl started on his account while another account's was the
+    // active one, and the panel could not name it): the coordinator follows the active profile too
     if (method === 'sessions.create' && params.recipe && typeof params.recipe === 'object') {
       if (params.recipe.profile == null || params.recipe.profile === '') {
         const active = this.activeProfile(machine);
-        if (active !== DEFAULT_PROFILE && params.recipe.role !== 'jarl' && !params.recipe.routine) params.recipe.profile = active;
+        if (active !== DEFAULT_PROFILE && !params.recipe.routine) params.recipe.profile = active;
       }
       if (params.recipe.profile === DEFAULT_PROFILE) delete params.recipe.profile;
       if (params.recipe.profile && !(m.conn.status === 'online' && m.conn.info?.features?.includes('profiles'))) {
@@ -634,7 +640,7 @@ export class Hub extends EventEmitter {
       if (method === 'sessions.create' && service && result?.sessionId) this.limits.record(machine, result.sessionId);
       if (worker) { if (sessionId && result?.workerMcp) this.worker!.bind(worker, machine, sessionId); else this.worker!.revoke(worker); }
       if (method === 'sessions.rename' && params.name && !result?.queued && result?.verified !== false) this.reconcileLabels(m, sessionId ?? undefined);
-      if (method === 'sessions.clear' && result?.sessionId && result?.newSessionId) this.followPins(m, [{ sessionId: result.newSessionId, cleared: { from: result.sessionId } }]);
+      if (method === 'sessions.clear' && result?.sessionId && result?.newSessionId) { const moved = [{ sessionId: result.newSessionId, cleared: { from: result.sessionId } }]; this.followPins(m, moved); this.worker?.followClear(machine, moved); }
       audit(true, result);
       // 0.23.3: caches of what the machine has (library previews, project folders) are dropped on every write
       this.emit('write', { machine, method, ok: true });
@@ -756,6 +762,20 @@ export class Hub extends EventEmitter {
   }
 
   coordinatorSelection(): CoordinatorSelection | null { return this.db.kvGet<CoordinatorSelection>(COORDINATOR_KEY); }
+
+  /**
+   * 0.27.6: whether a Claude Code or Antigravity session Longhall started has the team tool (its longhall-team MCP, given
+   * only when the session was started or restarted through the hub). null = not such a session (Codex, unmanaged,
+   * adopted, unknown). A session started with the agent's local `longhall` CLI has none: it can receive messages from its
+   * peers but cannot send any (9.12.2026: a resumed order session handed its work to the release session through Jarl).
+   */
+  teamTool(machine: string, sessionId: string): boolean | null {
+    const s = this.machines.get(machine)?.sessions.find((x: any) => x.sessionId === sessionId);
+    if (!s || !s.managed || !s.recipe || s.recipe.adopted || s.recipe.routine) return null;
+    const tool = s.tool || s.recipe.tool || 'claude';
+    if (tool !== 'claude' && tool !== 'antigravity') return null;
+    return !!s.recipe.workerMcp;
+  }
 
   /** Until the user chooses, retain legacy role-based peers. Selection never grants token scopes. */
   coordinatorMatches(machine: string, sessionId: string): boolean {

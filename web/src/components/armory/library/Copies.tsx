@@ -22,9 +22,15 @@ import { Modal } from '../../Dialog';
 import { MsgLine, type Editor } from './editing';
 
 const DIR_LABEL = { claude: 'Claude Code folder', agents: 'Codex and Antigravity folder' } as const;
+const AGENT_DIR_LABEL: Record<string, string> = { claude: '.claude/agents', codex: '.codex/agents', agents: '.agents/agents' };
+const dirLabel = (kind: 'skill' | 'agent', dir: string) => kind === 'agent' ? AGENT_DIR_LABEL[dir] || dir : DIR_LABEL[dir as keyof typeof DIR_LABEL] || dir;
 type Open = { kind: 'diff'; data: CopyDiff } | { kind: 'take'; data: ImportPreview } | { kind: 'replace'; data: CopyReplacePreview } | { kind: 'remove'; data: RemoveDryRun };
 
-export function Copies({ ed, s, sec }: { ed: Editor; s: LibSkill; sec: Section }) {
+/**
+ * 0.27.0: an agent's copies (an agent file in a project that Longhall did not write) offer only "Take this version into
+ * the library" (the import route with kind "agent"); the diff, replace and remove routes are skill routes.
+ */
+export function Copies({ ed, s, sec, kind = 'skill' }: { ed: Editor; s: LibSkill; sec: Section; kind?: 'skill' | 'agent' }) {
   const [open, setOpen] = useState<{ key: string; view: Open } | null>(null);
   // removed here: hidden at once, before the library is read again
   const [gone, setGone] = useState<string[]>([]);
@@ -36,15 +42,16 @@ export function Copies({ ed, s, sec }: { ed: Editor; s: LibSkill; sec: Section }
       <p className="faint lib-empty" data-testid="lib-copies-help">{COPY_HELP}</p>
       <ul className="lib-copies lib-copies-act" data-testid="lib-copies">{copies.map(c => {
         const k = copyKey(c);
-        return <CopyRow key={k} ed={ed} s={s} sec={sec} c={c} k={k} open={open?.key === k ? open.view : null} setOpen={v => setOpen(v ? { key: k, view: v } : null)} onGone={() => setGone(g => [...g, k])} />;
+        return <CopyRow key={k} ed={ed} s={s} sec={sec} kind={kind} c={c} k={k} open={open?.key === k ? open.view : null} setOpen={v => setOpen(v ? { key: k, view: v } : null)} onGone={() => setGone(g => [...g, k])} />;
       })}</ul>
     </>}
   </>;
 }
 
-function CopyRow({ ed, s, sec, c, k, open, setOpen, onGone }: { ed: Editor; s: LibSkill; sec: Section; c: Copy; k: string; open: Open | null; setOpen: (v: Open | null) => void; onGone: () => void }) {
-  const acts = copyActions(c);
-  const mk = `copy:${k}`;
+function CopyRow({ ed, s, sec, kind: itemKind, c, k, open, setOpen, onGone }: { ed: Editor; s: LibSkill; sec: Section; kind: 'skill' | 'agent'; c: Copy; k: string; open: Open | null; setOpen: (v: Open | null) => void; onGone: () => void }) {
+  const agent = itemKind === 'agent';
+  const acts = agent ? { diff: false, take: copyActions(c).take, replace: false } : copyActions(c);
+  const mk = `copy:${agent ? 'agent:' : ''}${k}`;
   const busy = !!ed.busy;
   const where = `${c.project} on ${c.node}`;
   const show = async (kind: Open['kind']) => {
@@ -52,7 +59,7 @@ function CopyRow({ ed, s, sec, c, k, open, setOpen, onGone }: { ed: Editor; s: L
     ed.say('copy-done', null);
     setOpen(null);
     if (kind === 'diff') { const d = await ed.read<CopyDiff>(mk, () => api(copyDiffUrl(sec.id, s.name, c))); if (d) setOpen({ kind, data: d }); }
-    if (kind === 'take') { const d = await ed.read<ImportPreview>(mk, () => api('/api/armory/library/import', { body: copyTakeBody(sec.id, s.name, c) })); if (d) setOpen({ kind, data: d }); }
+    if (kind === 'take') { const d = await ed.read<ImportPreview>(mk, () => api('/api/armory/library/import', { body: copyTakeBody(sec.id, s.name, c, false, itemKind) })); if (d) setOpen({ kind, data: d }); }
     if (kind === 'replace') { const d = await ed.read<CopyReplacePreview>(mk, () => api('/api/armory/library/copy-replace', { body: copyReplaceBody(ed.lib, sec.id, s.name, c) })); if (d) setOpen({ kind, data: d }); }
     if (kind === 'remove') { const d = await ed.read<RemoveDryRun>(mk, () => api('/api/armory/project-skills/remove', { body: removeBody(c, s.name) })); if (d) setOpen({ kind, data: d }); }
   };
@@ -65,8 +72,8 @@ function CopyRow({ ed, s, sec, c, k, open, setOpen, onGone }: { ed: Editor; s: L
     ed.reloadLib(true);
   };
   const take = async () => {
-    const r = await ed.write(mk, () => api('/api/armory/library/import', { body: copyTakeBody(sec.id, s.name, c, true) }));
-    if (r) { setOpen(null); ed.say('copy-done', { text: `The copy from ${where} is now ${s.name} in ${sec.title}. Deploy to send it everywhere the skill goes.`, tone: 'ok' }); }
+    const r = await ed.write(mk, () => api('/api/armory/library/import', { body: copyTakeBody(sec.id, s.name, c, true, itemKind) }));
+    if (r) { setOpen(null); ed.say('copy-done', { text: `The copy from ${where} is now ${s.name} in ${sec.title}. Deploy to send it everywhere the ${itemKind} goes.`, tone: 'ok' }); }
   };
   const replace = async () => {
     const r = await ed.write<CopyReplacePreview>(mk, () => api('/api/armory/library/copy-replace', { body: copyReplaceBody(ed.current(), sec.id, s.name, c, true) }));
@@ -83,16 +90,16 @@ function CopyRow({ ed, s, sec, c, k, open, setOpen, onGone }: { ed: Editor; s: L
   return <li className="lib-copy" data-testid={`lib-copy-${k}`}>
     <div className="lib-copy-head">
       <span className={cls('lib-state', c.state)} data-testid="lib-copy-state">{COPY_STATE_TEXT[c.state] || c.state}</span>
-      <span className="lib-copy-where">{c.project} <span className="faint">on {c.node}, {DIR_LABEL[c.dir]}{c.tracked ? ', tracked in git' : ''}{c.link ? ', a link' : ''}</span></span>
+      <span className="lib-copy-where">{c.project} <span className="faint">on {c.node}, {dirLabel(itemKind, c.dir)}{c.tracked ? ', tracked in git' : ''}{c.link ? ', a link' : ''}</span></span>
     </div>
     <div className="lib-actions">
       {acts.diff && btn('diff', 'Show differences', <FileDiff size={13} />, 'lib-copy-diff')}
       {acts.take && btn('take', 'Take this version into the library', <ArrowDownToLine size={13} />, 'lib-copy-take')}
       {acts.replace && btn('replace', 'Replace with the library version', <Replace size={13} />, 'lib-copy-replace')}
-      {btn('remove', 'Remove from this project', <Trash2 size={13} />, 'lib-copy-remove')}
+      {!agent && btn('remove', 'Remove from this project', <Trash2 size={13} />, 'lib-copy-remove')}
     </div>
     <MsgLine ed={ed} k={mk} testid="lib-copy-msg" />
-    {open?.kind === 'diff' && <DiffView d={open.data} where={`${where}, ${DIR_LABEL[c.dir]}`} onClose={() => setOpen(null)} />}
+    {open?.kind === 'diff' && <DiffView d={open.data} where={`${where}, ${dirLabel(itemKind, c.dir)}`} onClose={() => setOpen(null)} />}
     {open?.kind === 'remove' && <RemoveDialog ed={ed} mk={mk} d={open.data} c={c} skill={s.name} onCancel={() => setOpen(null)} onConfirm={remove} />}
     {open?.kind === 'take' && (() => {
       const m = copyTakeModel(open.data);

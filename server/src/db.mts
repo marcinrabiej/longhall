@@ -22,6 +22,8 @@ create table if not exists audit (
   session_id text, params text, ok integer not null, result text, error text, duration_ms integer
 );
 create index if not exists audit_at on audit(at);
+-- 0.26.23: relayedSends (every conversation opened in the panel) - only sessions.send rows, newest first per session
+create index if not exists audit_sends on audit(machine, session_id) where method = 'sessions.send';
 -- last seen session metadata (tree of an offline machine, session history)
 create table if not exists sessions_cache (
   machine text not null, session_id text not null, data text not null, first_seen text not null, last_seen text not null,
@@ -497,6 +499,10 @@ export class Db {
   /** A waiting message goes to another session (collected reports follow the coordinator, 0.18.16). */
   inboxMove(id: number, machine: string, sessionId: string, note: string) {
     this.db.prepare(`update session_inbox set machine = ?, session_id = ?, error = ?, updated_at = ? where id = ? and status = 'queued'`).run(machine, sessionId, note, now(), id);
+  }
+  /** 0.28.6: waiting messages of a session that /clear replaced move to its successor (same order). */
+  inboxRename(machine: string, from: string, to: string, note: string): number {
+    return Number(this.db.prepare(`update session_inbox set session_id = ?, error = ?, updated_at = ? where machine = ? and session_id = ? and status = 'queued'`).run(to, note, now(), machine, from).changes);
   }
   /** Sessions with queued messages. */
   inboxSessions(): { machine: string; sessionId: string }[] {

@@ -12,5 +12,5 @@ export default defineConfig({
       '/login': { target: 'http://localhost:8740', changeOrigin: true },
     },
   },
-  build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 900 },
+  build: { outDir: 'dist', sourcemap: false },
 });

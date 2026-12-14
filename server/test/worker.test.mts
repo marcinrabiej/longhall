@@ -72,6 +72,12 @@ test('worker token: minted on create, bound to the session, peers / send / relay
     // the coordinator links two orders' sessions
     const linked = await call(cfg.token, 'POST', '/api/peers/link', { machine: 'node-a', sessionId: me, peerMachine: 'node-a', peerSessionId: 'dddddddd-0000-0000-0000-000000000004' });
     assert.equal(linked.status, 200);
+    // 0.27.6: the other side was started without the team tool (as with the local longhall CLI): the link says it can
+    // only receive, and how to give it the tool; the side started through the hub is not named
+    assert.deepEqual(linked.body.noTeam, ['node-a/dddddddd-0000-0000-0000-000000000004']);
+    assert.match(linked.body.warning, /has no team tool .* cannot send any .* restart through the hub/);
+    assert.equal(hub.teamTool('node-a', me), true);
+    assert.equal(hub.teamTool('node-a', 'nope'), null);
     assert.equal((await call(w.token, 'POST', '/api/worker/send', { machine: 'node-a', sessionId: 'dddddddd-0000-0000-0000-000000000004', text: 'hi' })).status, 200);
     // 0.24.5: a linked session that ended is refused as ended (409), not as "not a peer"
     const dd = fa.sessions.find(s => s.sessionId === 'dddddddd-0000-0000-0000-000000000004')!;

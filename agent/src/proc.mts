@@ -1,5 +1,5 @@
 // Process tree (ps works the same on Linux and macOS) and detection of claude processes.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 
 export interface Proc { pid: number; ppid: number; args: string }
 
@@ -15,10 +15,32 @@ export function listProcesses(fresh = false): Map<number, Proc> {
   return procs;
 }
 
+/** 0.26.23: the same list without blocking the event loop (`ps` took 250-600 ms on a loaded Mac): the session list
+ * asks this way; the result is shared with the synchronous callers for PROC_SHARE_MS like a synchronous one, and
+ * concurrent asks wait for the one `ps` in flight. */
+let procPending: Promise<Map<number, Proc>> | null = null;
+export function listProcessesAsync(fresh = false): Promise<Map<number, Proc>> {
+  if (!fresh && procShared && Date.now() - procShared.at < PROC_SHARE_MS) return Promise.resolve(procShared.procs);
+  if (procPending) return procPending;
+  const started = Date.now();
+  const p = new Promise<Map<number, Proc>>(res => execFile('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 32 << 20 }, (err, text) => res(err ? new Map() : parsePs(text))))
+    .then(procs => {
+      procPending = null;
+      // a synchronous `ps` that ran meanwhile is newer: it stays the shared one
+      if (!procShared || procShared.at < started) procShared = { at: Date.now(), procs };
+      return procs;
+    });
+  return (procPending = p);
+}
+
+const PS_ARGS = ['-A', '-o', 'pid=,ppid=,args='];
 function listProcessesNow(): Map<number, Proc> {
-  const out = new Map<number, Proc>();
   let text = '';
-  try { text = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8', maxBuffer: 32 << 20 }); } catch { return out; }
+  try { text = execFileSync('ps', PS_ARGS, { encoding: 'utf8', maxBuffer: 32 << 20 }); } catch { return new Map(); }
+  return parsePs(text);
+}
+function parsePs(text: string): Map<number, Proc> {
+  const out = new Map<number, Proc>();
   for (const l of text.split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l);
     if (m) out.set(+m[1], { pid: +m[1], ppid: +m[2], args: m[3] });

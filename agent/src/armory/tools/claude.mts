@@ -13,6 +13,8 @@ export const claude: NodeToolAdapter = {
   rulesBackupRel: '.claude/CLAUDE.md',
   skillsDir: ctx => join(ctx.claudeDir, 'skills'),
   skillsBackupRel: '.claude/skills',
+  agentsDir: ctx => join(ctx.claudeDir, 'agents'),
+  agentsBackupRel: '.claude/agents',
   builtinSkills: () => ['synced'],
   detect: ctx => ({ installed: existsSync(ctx.claudeDir), detail: existsSync(ctx.claudeDir) ? null : 'no ~/.claude on this node', home: ctx.claudeDir, homeExists: existsSync(ctx.claudeDir) }),
   mcp: {

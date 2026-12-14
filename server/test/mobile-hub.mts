@@ -83,6 +83,8 @@ const forms = new Map<string, any[]>([[ids.codex, [{ kind: 'async_question', id:
 // paging like the agent: the last `limit` entries, or the last `limit` before `beforeLine`
 const page = (all: E[], p: any) => {
   const limit = Math.max(1, Math.min(Number(p.limit) || 80, 5000));
+  // 0.26.23: like the agent, afterLine gives the entries after that line, oldest first
+  if (Number.isFinite(p.afterLine)) return { entries: all.filter(e => e.line > p.afterLine).slice(0, limit), nextLine: (all.at(-1)?.line ?? 0) + 1, totalLines: all.length };
   const before = Number.isFinite(p.beforeLine) ? all.filter(e => e.line < p.beforeLine) : all;
   return { entries: before.slice(-limit), nextLine: (all.at(-1)?.line ?? 0) + 1, totalLines: all.length };
 };

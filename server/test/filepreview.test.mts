@@ -30,6 +30,15 @@ before(async () => {
       if (!(p.path in body)) { const e: any = new Error(`no such file: ${p.path}`); e.code = -32004; throw e; }
       return { path: p.path, name: p.path.split('/').pop(), dir: p.path.replace(/\/[^/]*$/, ''), size: body[p.path].length, mtime: new Date().toISOString(), kind: 'text', mediaType: 'text/plain', tooLarge: false, ...(p.content ? { data: Buffer.from(body[p.path]).toString('base64') } : {}) };
     }
+    // 0.27.7: a film of 10 000 bytes read in parts (as agent/src/files.mts readSessionRange, at most 4 000 a part here)
+    if (p.path.endsWith('.mp4')) {
+      const size = 10000, info = { path: p.path, name: 'promo.mp4', dir: '/w', size, mtime: new Date().toISOString(), kind: 'video', mediaType: 'video/mp4', tooLarge: false };
+      if (!p.range) return info;
+      const a = Number(p.range.start);
+      if (a >= size) { const e: any = new Error(`range start ${a} outside the file (${size} bytes)`); e.code = -32602; throw e; }
+      const b = Math.min(p.range.end ?? size - 1, size - 1, a + 3999);
+      return { ...info, start: a, end: b, data: Buffer.alloc(b - a + 1, 7).toString('base64') };
+    }
     if (p.path.includes('.ssh')) { const e: any = new Error(`not shown: ${p.path} is in a folder with keys or configuration`); e.code = -32001; throw e; }
     const kind = p.path.endsWith('.svg') ? 'image' : p.path.endsWith('.md') ? 'markdown' : p.path.endsWith('.pdf') ? 'pdf' : 'image';
     const mediaType = p.path.endsWith('.svg') ? 'image/svg+xml' : kind === 'markdown' ? 'text/markdown' : kind === 'pdf' ? 'application/pdf' : 'image/png';
@@ -150,4 +159,30 @@ test('0.26.5: page grants expire and stay bounded; types by extension', () => {
   assert.throws(() => p.issue('m', 's', '/a/b.png'));
   assert.equal(withShim(Buffer.from('<!DOCTYPE html><html lang="pl"><head><title>x</title>')).toString(), '<!DOCTYPE html><html lang="pl"><head>' + STORAGE_SHIM + '<title>x</title>');
   assert.equal(withShim(Buffer.from('<p>bare')).toString(), STORAGE_SHIM + '<p>bare');
+});
+
+test('0.27.7: a film plays in parts - Range in, 206 with Content-Range out; the last bytes; outside the file is 416', async () => {
+  const mp4 = `${F}?stream=1&path=${encodeURIComponent('/w/promo.mp4')}`;
+  const r = await fetch(base + mp4, { headers: { authorization: `Bearer ${TOKEN}`, range: 'bytes=0-1' } });
+  assert.equal(r.status, 206);
+  assert.equal(r.headers.get('content-type'), 'video/mp4');
+  assert.equal(r.headers.get('accept-ranges'), 'bytes');
+  assert.equal(r.headers.get('content-range'), 'bytes 0-1/10000');
+  assert.equal(r.headers.get('content-length'), '2');
+  assert.equal((await r.arrayBuffer()).byteLength, 2);
+  assert.deepEqual(calls.at(-1), { sessionId: 's1', path: '/w/promo.mp4', range: { start: 0, end: 1 } });
+  // an open range: the agent's part (cut at its limit)
+  const open = await fetch(base + mp4, { headers: { authorization: `Bearer ${TOKEN}`, range: 'bytes=5000-' } });
+  assert.equal(open.status, 206);
+  assert.equal(open.headers.get('content-range'), 'bytes 5000-8999/10000');
+  // no Range header: from the start
+  const none = await fetch(base + mp4, { headers: { authorization: `Bearer ${TOKEN}` } });
+  assert.equal(none.headers.get('content-range'), 'bytes 0-3999/10000');
+  // the last 100 bytes (Safari asks for them): size first, then the part
+  const suffix = await fetch(base + mp4, { headers: { authorization: `Bearer ${TOKEN}`, range: 'bytes=-100' } });
+  assert.equal(suffix.headers.get('content-range'), 'bytes 9900-9999/10000');
+  assert.equal((await fetch(base + mp4, { headers: { authorization: `Bearer ${TOKEN}`, range: 'bytes=20000-' } })).status, 416);
+  assert.equal((await fetch(base + mp4, { headers: { authorization: `Bearer ${TOKEN}`, range: 'bytes=9-3' } })).status, 416);
+  assert.equal(fileHeaders({ kind: 'video', mediaType: 'video/mp4' }, false)['content-type'], 'video/mp4');
+  assert.equal(fileHeaders({ kind: 'video', mediaType: 'text/html' }, false)['content-type'], 'application/octet-stream', 'only video/ and audio/ types');
 });

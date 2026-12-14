@@ -19,6 +19,7 @@ import type { DesiredNode } from './model.mjs';
 import { listProjectSkills, readProjectSkill, writeProjectSkill, removeProjectSkill, commitProjectSkill, linkProjectSkill } from './projskills.mjs';
 import { repoStatus, repoRead, repoPrepare } from './librepo.mjs';
 import { importFetch } from './libimport.mjs';
+import { listProjectAgents, readProjectAgent } from './projagents.mjs';
 import { replaceLibraryCopy } from './libproj.mjs';
 import { join } from 'node:path';
 
@@ -158,9 +159,12 @@ export async function call(ctx: NodeCtx, method: string, p: any): Promise<any> {
       case 'armory.libraryRepo.prepare': return await repoPrepare(ctx, p);
       // 0.23.3: a hand-made copy of a library skill in a checkout moved into the backups (without confirm: the checks only)
       case 'armory.libraryCopy.replace': return replaceLibraryCopy(ctx, p);
+      // 0.27.0: the Claude Code agents of project checkouts (.claude/agents/<name>.md), read-only
+      case 'armory.projectAgents.list': return listProjectAgents(ctx, p || {});
+      case 'armory.projectAgents.read': return readProjectAgent(ctx, p || {});
       // 0.25.x: one skill folder of a git repository for a library import (a temporary clone, always removed). file://
       // URLs only when the agent was started with LONGHALL_IMPORT_ALLOW_FILE=1 (tests) - never from a parameter.
-      case 'armory.import.fetch': return await importFetch({ url: p?.url, ref: p?.ref, path: p?.path }, { tmpRoot: join(ctx.stateDir, 'armory', 'import-tmp'), allowFile: process.env.LONGHALL_IMPORT_ALLOW_FILE === '1' });
+      case 'armory.import.fetch': return await importFetch({ url: p?.url, ref: p?.ref, path: p?.path, kind: p?.kind }, { tmpRoot: join(ctx.stateDir, 'armory', 'import-tmp'), allowFile: process.env.LONGHALL_IMPORT_ALLOW_FILE === '1' });
       // 0.23.3: with a stamp (and since: unchanged / delta answers, see readTreeStamped)
       case 'armory.fs.tree': return readTreeStamped(p.root, { all: p.all === true, since: typeof p.since === 'string' ? p.since : null });
       case 'armory.fs.read': {

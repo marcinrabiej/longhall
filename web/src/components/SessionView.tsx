@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { PanelRight, Menu, Radio, Lock, Pencil, ChevronDown, Check, AlertTriangle, X } from 'lucide-react';
 import type { MachineNode, SessionNode, CodexModel } from '../types';
 import { SessionInbox } from './SessionInbox';
@@ -17,7 +17,7 @@ import { NamePrompt } from './NamePrompt';
 import { setTitle, toast } from '../store';
 import { api, sessPath } from '../api';
 import { ConvWidthControl } from './ConvWidth';
-import { settingView, pendingTitle, knownWindows } from '../meta';
+import { settingView, pendingTitle } from '../meta';
 import { answerOnModelOffered, pendingModelText, QUEUED_NOTE, type AnswerOnModel } from '../libc2';
 import { RightPanel } from './RightPanel';
 import { useFilePreview, showTab } from '../filePreview';
@@ -25,7 +25,11 @@ import { useFilePreview, showTab } from '../filePreview';
 /** "haiku" vs "claude-haiku-5-5" - same model? (alias from the recipe or full name from the API) */
 export const sameModel = (a: string, b: string) => { const n = (x: string) => x.toLowerCase().replace(/^claude-/, '').replace(/\[1m\]$/, ''); const x = n(a), y = n(b); return x === y || y.startsWith(x + '-') || x.startsWith(y + '-'); };
 
-export function SessionView({ machine, session, onMenu }: { machine: MachineNode; session: SessionNode; onMenu: () => void }) {
+/**
+ * 0.26.23: memoized - App passes the open session's slice of the tree (its session, its machine trimmed to that session,
+ * the known context windows), the same objects while hub events touch only other sessions.
+ */
+export const SessionView = memo(function SessionView({ machine, session, windows, onMenu }: { machine: MachineNode; session: SessionNode; windows: Map<string, number>; onMenu: () => void }) {
   const [panel, setPanel] = useState(() => window.innerWidth > 1180);
   // 0.23.43: a file of this session open in the right panel (the session panel shares it as a second tab)
   const fp = useFilePreview();
@@ -142,7 +146,6 @@ export function SessionView({ machine, session, onMenu }: { machine: MachineNode
   const [writeOpen, setWriteOpen] = useState(false);
   useEffect(() => { if (!docked) setWriteOpen(false); }, [docked]);
   useEffect(() => { setWriteOpen(false); }, [session.sessionId]);
-  const windows = knownWindows(machine.dirs.flatMap(d => d.sessions));
   const knownSize = session.model ? windows.get(session.model.toLowerCase()) ?? null : null;
   // under a docked form a settings change waits for the turn (queued, a Codex next turn, an Antigravity restart)
   const busyTurn = session.state === 'working' || session.state === 'permission' || !!perms.length;
@@ -179,7 +182,7 @@ export function SessionView({ machine, session, onMenu }: { machine: MachineNode
         : panel && <SessionPanel node={machine} s={session} onClose={() => setPanel(false)} />}
     </div>
   );
-}
+});
 
 /** Options of a model chip: the loaded list, the current value first when the list does not have it, a loading row. */
 function withCurrent(opts: { v: string; label: string; title?: string }[], current: string, loading: string | null) {

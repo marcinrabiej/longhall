@@ -61,7 +61,8 @@ test('role names: norse by default on the panel and the phone, english from Sett
     await panel.screenshot({ path: `${shots}/names-english-board.png` });
     await panel.goto('/#/s/test-node/aaaaaaaa-0000-0000-0000-000000000001');
     await expect(panel.getByTestId('session-role')).toHaveText('Builder (builder)');
-    // the phone follows on its next refresh (every 5 s)
+    // 0.26.23: the phone reads the setting when it comes back to the front (and once a minute), not every 5 s
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await expect(page.getByTestId('mobile-role')).toHaveText(['Chief of Staff', 'Builder'], { timeout: 12000 });
     await page.screenshot({ path: `${shots}/names-english-phone.png`, fullPage: true });
     // a device may read the setting, never change it

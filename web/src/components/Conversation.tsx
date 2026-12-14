@@ -19,7 +19,9 @@ import { parseCrossSession, senderLabel, bodyPreview, relayIndex, relayedOf, typ
 const RelayCtx = createContext<Map<string, Relayed> | null>(null);
 import { href } from '../router';
 import { isCodex, isAgy } from '../codex';
-import { foldItems, stabilizeKeys, groupSummary, groupStatus, errorsLabel, SEND_FILE, type Row, type Seg } from '../fold';
+import { same, groupSummary, groupStatus, errorsLabel, SEND_FILE, type Row, type Seg } from '../fold';
+import { windowStart, revealEarlier, newWindow, REVEAL } from '../convWindow';
+import { buildConversation, type ConvBuild } from '../convBuild';
 
 // ---------- turning entries into view items (src/items.ts) ----------
 
@@ -58,11 +60,30 @@ function Summary({ text }: { text: string }) {
 type Results = Map<string, { b: ToolResultB; line: number }>;
 
 /**
+ * 0.26.23: every rebuild makes a new results Map; a row (or a tool group) re-renders only when one of its own calls got
+ * a different result - not every row of the conversation on every new entry.
+ */
+const callIds = new WeakMap<object, string[]>();
+function idsOf(x: Row | Seg): string[] {
+  let ids = callIds.get(x);
+  if (ids) return ids;
+  const segs = x.kind === 'turn' ? x.segs : x.kind === 'tools' || x.kind === 'part' ? [x] : [];
+  ids = [];
+  for (const s of segs) {
+    if (s.kind === 'tools') for (const c of s.calls) ids.push(c.b.id);
+    else if (s.part.b.kind === 'tool_use') ids.push(s.part.b.id);
+  }
+  callIds.set(x, ids);
+  return ids;
+}
+const sameResults = (ids: string[], a: Results, b: Results) => a === b || ids.every(id => { const x = a.get(id), y = b.get(id); return x === y || (!!x && !!y && x.b === y.b && x.line === y.line); });
+
+/**
  * Tool call group (0.7.0): one collapsed line "7 tool calls: Bash ×5, Read ×2" with the error count and a working
  * marker; expanded it shows the individual (still collapsed) calls and the thinking between them.
  * Group key = id of the first call, so new live calls join an open group without collapsing it.
  */
-function ToolGroup({ seg, results, ctx, running }: { seg: Extract<Seg, { kind: 'tools' }>; results: Results; ctx: ToolCtx; running: boolean }) {
+const ToolGroup = memo(function ToolGroup({ seg, results, ctx, running }: { seg: Extract<Seg, { kind: 'tools' }>; results: Results; ctx: ToolCtx; running: boolean }) {
   const [open, setOpen] = useState(false);
   const st = groupStatus(seg.calls, results);
   return (
@@ -85,7 +106,7 @@ function ToolGroup({ seg, results, ctx, running }: { seg: Extract<Seg, { kind: '
       </div>}
     </div>
   );
-}
+}, (p, n) => p.seg === n.seg && p.ctx === n.ctx && p.running === n.running && sameResults(idsOf(n.seg), p.results, n.results));
 
 /** Assistant turn: adjacent API messages together, tools in groups, one meta line (model and time of the last one). */
 const TurnView = memo(function TurnView({ row, results, ctx, running }: { row: Extract<Row, { kind: 'turn' }>; results: Results; ctx: ToolCtx; running: boolean }) {
@@ -114,7 +135,7 @@ const TurnView = memo(function TurnView({ row, results, ctx, running }: { row: E
       {!onlyQuestions && (row.model || row.time) && <div className="msg-meta" style={{ textAlign: 'left' }} title={row.model || ''}>{[row.model && shortModel(row.model), row.time && fmtTime(row.time)].filter(Boolean).join(' · ')}</div>}
     </div>
   );
-});
+}, (p, n) => p.row === n.row && p.ctx === n.ctx && p.running === n.running && sameResults(idsOf(n.row), p.results, n.results));
 
 const fileName = (p: string) => p.split('/').pop() || p;
 const fmtSize = (n: number | null) => n == null ? '' : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
@@ -245,7 +266,8 @@ function ShellRun({ command, output }: { command: string; output: string | null 
   );
 }
 
-const ItemView = memo(function ItemView({ it, results, ctx, running }: { it: Item; results: Results; ctx: ToolCtx; running: boolean }) {
+// 0.26.23: no results / running props - an item never shows them, and they re-rendered every item on every change
+const ItemView = memo(function ItemView({ it, ctx }: { it: Item; ctx: ToolCtx }) {
   const relays = useContext(RelayCtx);
   const xs = it.kind === 'user' ? parseCrossSession(it.text) : null;
   const rel = it.kind === 'user' && !xs && !it.images.length && !it.uploads?.length ? relayedOf(it.text, relays) : null;
@@ -268,7 +290,6 @@ const ItemView = memo(function ItemView({ it, results, ctx, running }: { it: Ite
   if (it.kind === 'summary') return <Summary text={it.text} />;
   if (it.kind === 'subagent') return <div className="note system subagent-note" data-notice="subagent"><Bot size={13} /><span>{it.text}</span>{it.threadId && <a href={href.session(ctx.machine, it.threadId)} data-testid="subagent-link">open thread</a>}</div>;
   // assistant messages are rendered by TurnView (foldItems merges them into turns with tool groups)
-  void results; void running;
   return null;
 });
 
@@ -284,6 +305,11 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
   const store = useRef(new Map<number, Entry>());
   // stable row keys: expanded groups survive older history being prepended (and live entries being appended)
   const keyMemo = useRef(new Map<string, string>());
+  // 0.26.23: the previous build (convBuild.ts) and the window of mounted rows (convWindow.ts)
+  const build = useRef<ConvBuild | null>(null);
+  const win = useRef(newWindow());
+  const shownRef = useRef<number | null>(null);
+  const [winTick, setWinTick] = useState(0);
   const [version, setVersion] = useState(0);
   const [first, setFirst] = useState<number | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -335,7 +361,9 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
     return () => { document.removeEventListener('visibilitychange', onShow); if (raf.current !== null) cancelAnimationFrame(raf.current); raf.current = null; if (late.current) clearTimeout(late.current); late.current = null; };
   }, [flush]);
   const newest = useRef(0);
-  const add = useCallback((es: Entry[]) => { for (const e of es) store.current.set(e.line, e); newest.current = Math.max(newest.current, newestAt(es)); bump(); }, [bump]);
+  // 0.26.23: an entry delivered again (live stream and catch-up) keeps the object already stored when it is equal: its
+  // blocks are what unchanged rows are recognised by
+  const add = useCallback((es: Entry[]) => { for (const e of es) { const had = store.current.get(e.line); if (!had || !same(had, e)) store.current.set(e.line, e); } newest.current = Math.max(newest.current, newestAt(es)); bump(); }, [bump]);
 
   // 0.23.37: entries written while the live stream was away. Asked for until they arrive: a failed or never answered
   // request used to leave the conversation standing, with nothing on the page saying so.
@@ -383,6 +411,7 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
   useEffect(() => {
     questionIndex.current = null;
     keyMemo.current = new Map();
+    build.current = null;
     setError(null);
     let alive = true;
     const ckey = `${machine}/${sid}${noise}`;
@@ -395,10 +424,11 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
     const save = () => {
       const el = scrollRef.current;
       const top = el && el.isConnected && el.clientHeight ? el.scrollTop : (leaveTop.current ?? lastTop.current);
-      putConv(ckey, { entries: store.current, first: firstRef.current, hasMore: hasMoreRef.current, scrollTop: top, atBottom: bottomRef.current });
+      putConv(ckey, { entries: store.current, first: firstRef.current, hasMore: hasMoreRef.current, scrollTop: top, atBottom: bottomRef.current, shown: shownRef.current });
     };
     // 0.15.6: a conversation seen earlier in this tab - shown at once where it was, then only the entries since
     const cached = getConv<Entry>(ckey);
+    win.current = newWindow(cached?.shown ?? null); shownRef.current = null;
     if (cached) {
       store.current = cached.entries;
       initial.current = false;
@@ -487,27 +517,29 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
     const el = scrollRef.current;
     try {
       const h: any = await api(sessPath(machine, sid, `/history?beforeLine=${first}&limit=80${noise}`));
-      if (el) restore.current = { h: el.scrollHeight, t: el.scrollTop };
+      // 0.26.23: no anchor left waiting when nothing came (it held back the window and "Show earlier messages")
       if (!h.entries.length) { setHasMore(false); return; }
+      if (el) restore.current = { h: el.scrollHeight, t: el.scrollTop };
       add(h.entries);
       setFirst(h.entries[0].line);
       setHasMore(h.entries[0].line > 1 && h.entries.length >= 80);
     } catch (e: any) { setError(e.message); } finally { setLoading(false); }
   }, [loading, hasMore, first, machine, sid, add, noise]);
 
-  const loadOlderRef = useRef(loadOlder);
-  loadOlderRef.current = loadOlder;
+  // 0.26.23: scrolling to the top first reveals loaded rows above the window, then fetches an older page (set below)
+  const olderRef = useRef<() => void>(loadOlder);
 
   useEffect(() => {
     const el = scrollRef.current, top = topRef.current;
     if (!el || !top) return;
-    const io = new IntersectionObserver(es => { if (es[0].isIntersecting && !initial.current) loadOlder(); }, { root: el, rootMargin: '300px 0px 0px 0px' });
+    const io = new IntersectionObserver(es => { if (es[0].isIntersecting && !initial.current) olderRef.current(); }, { root: el, rootMargin: '300px 0px 0px 0px' });
     io.observe(top);
     return () => io.disconnect();
-  }, [loadOlder]);
+  }, []);
 
   const entries = useMemo(() => [...store.current.values()].sort((a, b) => a.line - b.line), [version]); // eslint-disable-line react-hooks/exhaustive-deps
   const writableQuestions = isCodex(session) && !!session.writable && !!session.managed && !session.adopted && !session.stale && session.state !== 'ended';
+  const questionsRef = useRef<{ writable: boolean; answered: Set<string>; docked: boolean; questions: Question[] } | null>(null);
   const asyncQuestions = useMemo(() => {
     const index = questionIndex.current;
     const open = new Map(index?.questions.map(q => [q.id, q]));
@@ -518,11 +550,29 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
       else if (!open.has(b.id)) answered.add(b.id);
     }
     for (const id of answered) open.delete(id);
-    return { writable: writableQuestions, answered, docked: !!onQuestions && writableQuestions, questions: [...open.values()] };
+    const next = { writable: writableQuestions, answered, docked: !!onQuestions && writableQuestions, questions: [...open.values()] };
+    // 0.26.23: the same value while nothing in it changed - every turn reads this context, a new value re-rendered them all
+    const p = questionsRef.current;
+    if (p && p.writable === next.writable && p.docked === next.docked && p.answered.size === answered.size && [...answered].every(id => p.answered.has(id)) && p.questions.length === next.questions.length && p.questions.every((q, i) => q === next.questions[i])) return p;
+    return (questionsRef.current = next);
   }, [writableQuestions, entries, onQuestions]);
   useEffect(() => { onQuestions?.({ sessionId: sid, ...asyncQuestions }); }, [sid, asyncQuestions, onQuestions]);
-  const { items, results } = useMemo(() => buildItems(entries, { showTech }), [entries, showTech]);
-  const rows = useMemo(() => stabilizeKeys(foldItems(items), keyMemo.current), [items]);
+  // 0.26.23: rebuilt from the last cut when entries were only appended (convBuild.ts); unchanged rows keep their objects
+  const built = useMemo(() => (build.current = buildConversation(entries, showTech, keyMemo.current, build.current)), [entries, showTech]); // eslint-disable-line react-hooks/exhaustive-deps
+  const { items, results, rows } = built;
+  // 0.26.23: only a window of the newest rows is mounted (convWindow.ts); following at the bottom it shrinks back,
+  // never while an anchored change (older rows revealed or fetched) is waiting to keep the reader's place
+  const start = useMemo(() => windowStart(rows, win.current, bottomRef.current && !restore.current), [rows, winTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = useMemo(() => (start ? rows.slice(start) : rows), [rows, start]);
+  shownRef.current = first !== null && rows.length ? rows.length - start : null;
+  const showEarlier = () => {
+    const el = scrollRef.current;
+    if (restore.current || !el) return;
+    restore.current = { h: el.scrollHeight, t: el.scrollTop };
+    revealEarlier(rows, win.current, REVEAL);
+    setWinTick(t => t + 1);
+  };
+  olderRef.current = () => (start > 0 ? showEarlier() : loadOlder());
   // 0.16.11: the messages the hub knows were sent by others (reloaded when a user entry arrives)
   const userCount = useMemo(() => items.filter(i => i.kind === 'user').length, [items]);
   const [relays, setRelays] = useState<Map<string, Relayed> | null>(null);
@@ -567,9 +617,9 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
       initial.current = false;
       // content shorter than the viewport or scrolled to the top while loading - fetch older entries
       const e2 = scrollRef.current;
-      if (e2 && e2.scrollTop < 250) loadOlderRef.current();
+      if (e2 && e2.scrollTop < 250) olderRef.current();
     }, 300);
-  }, [items, perms.length, working, pending.length]);
+  }, [items, shown, perms.length, working, pending.length]);
   // a message just sent from the panel: jump to the bottom so it is visible
   const sentCount = useRef(pendingAll.length);
   useLayoutEffect(() => {
@@ -600,7 +650,7 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
     lastTop.current = el.scrollTop;
     bottomRef.current = b;
     if (b !== atBottom) setAtBottom(b);
-    if (el.scrollTop < 250 && !initial.current) loadOlder();
+    if (el.scrollTop < 250 && !initial.current) olderRef.current();
   };
   // stuck to the bottom: stays there whenever the view or the content changes size (the input grows, an image or a
   // code block finishes layout, a note appears) - not only when new entries arrive
@@ -634,13 +684,14 @@ export function Conversation({ machine, session, perms, showDialog, onUserScroll
     <div className="conv-scroll" ref={scrollRef} onScroll={onScroll}>
       <div className="conv">
         <div ref={topRef} />
-        {hasMore ? <div className="load-older">{loading ? <span className="row" style={{ justifyContent: 'center' }}><span className="spinner" /> loading older…</span> : <button className="btn sm ghost" onClick={loadOlder}>Load older</button>}</div>
+        {start > 0 ? <div className="load-older"><button className="btn sm ghost" onClick={showEarlier} data-testid="show-earlier">Show earlier messages</button></div>
+          : hasMore ? <div className="load-older">{loading ? <span className="row" style={{ justifyContent: 'center' }}><span className="spinner" /> loading older…</span> : <button className="btn sm ghost" onClick={loadOlder}>Load older</button>}</div>
           : first !== null && <div className="conv-start">Start of the conversation</div>}
         <div className="tech-toggle"><label className="check" style={{ margin: 0 }}><input type="checkbox" checked={showTech} data-testid="show-tech" onChange={e => { const v = e.target.checked; setShowTech(v); try { localStorage.setItem('longhall-show-tech', v ? '1' : '0'); } catch {} }} /> <span>show technical</span></label></div>
         {error && <div className="note error">Could not load the history: {error}</div>}
         {first === null && !error && <div className="conv-loading" data-testid="conv-loading"><span className="spinner lg" /><span>Loading the conversation…</span></div>}
         {!loading && first !== null && !items.length && <div className="empty" style={{ padding: 30 }}>No messages. {session.writable ? 'Write the first one below.' : ''}</div>}
-        <AsyncQuestionContext.Provider value={asyncQuestions}><RelayCtx.Provider value={relays}>{first !== null && rows.map(r => r.kind === 'turn' ? <TurnView key={r.key} row={r} results={results} ctx={ctx} running={working} /> : <ItemView key={r.key} it={r.it as Item} results={results} ctx={ctx} running={working} />)}</RelayCtx.Provider></AsyncQuestionContext.Provider>
+        <AsyncQuestionContext.Provider value={asyncQuestions}><RelayCtx.Provider value={relays}>{first !== null && shown.map(r => r.kind === 'turn' ? <TurnView key={r.key} row={r} results={results} ctx={ctx} running={working} /> : <ItemView key={r.key} it={r.it as Item} ctx={ctx} />)}</RelayCtx.Provider></AsyncQuestionContext.Provider>
         {pending.map(m => (
           <div className="msg pending-msg" key={`p${m.id}`} data-testid="pending-msg">
             {m.match.trim().startsWith('!') ? <ShellRun command={m.match.trim().replace(/^!\s*/, '')} output={null} /> : <div className="msg-user"><div className="bubble pending">{m.text}{m.previews?.map((src, i) => <img className="img-thumb" key={src} src={src} alt={`image ${i + 1}`} />)}</div></div>}

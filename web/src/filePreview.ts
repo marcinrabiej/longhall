@@ -5,8 +5,10 @@ import { useSyncExternalStore } from 'react';
 const IMAGE = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico'];
 const DOCS = ['md', 'markdown', 'mdx', 'pdf', 'pptx', 'ppt', 'ppsx', 'pps', 'odp', 'key', 'docx', 'doc', 'odt', 'rtf', 'xlsx', 'xls', 'ods'];
 const TEXT = ['txt', 'log', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'yml', 'yaml', 'xml', 'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'mts', 'tsx', 'jsx', 'py', 'sh', 'java', 'kt', 'sql', 'toml', 'ini', 'conf', 'properties', 'swift', 'go', 'rs', 'rb', 'php', 'diff', 'patch', 'srt', 'vtt'];
-/** Extensions that make a bare name (no folder) a file reference: `report.md`, `hero.png`. */
-const KNOWN = new Set([...IMAGE, ...DOCS, ...TEXT]);
+// 0.27.7: films and sound play in the preview
+const MEDIA = ['mp4', 'm4v', 'mov', 'webm', 'ogv', 'mkv', 'avi', 'mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac'];
+/** Extensions that make a bare name (no folder) a file reference: `report.md`, `hero.png`, `promo.mp4`. */
+const KNOWN = new Set([...IMAGE, ...DOCS, ...TEXT, ...MEDIA]);
 export const isImagePath = (p: string) => IMAGE.includes(ext(p));
 const ext = (p: string) => (/\.([A-Za-z0-9]{1,8})$/.exec(p)?.[1] || '').toLowerCase();
 

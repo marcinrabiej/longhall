@@ -22,7 +22,9 @@ import { PROVIDERS, detectHost, newMember } from './invite.mjs';
 import { buildLibrary, deriveBindings, expandBindings, desiredPlaces, compareBindings, deliveryPlaces, mirrorEdits, bindingsText, BindingsSource, buildBuiltin, BuiltinMachineFacts, roleSettingsHash } from './library.mjs';
 import { buildVisibility, compareVisibility, Visibility, VISIBILITY_KV_PREFIX, visibilityId } from './visibility.mjs';
 import { repoSkillState, repoInstruction, filesDiff, REPO_REASONS, RepoPlaceState } from './librepo.mjs';
-import { applyBindingOps, bindingsJson, OpResult, sourceErrors, licenceOf, libraryKeyOf, pendingHash, desiredDigest } from './libedit.mjs';
+import { applyBindingOps, bindingsJson, OpResult, sourceErrors, licenceOf, libraryKeyOf, pendingHash, desiredDigest, isAgentPlace } from './libedit.mjs';
+import { renderAgent, agentErrors, parseAgentItem, AGENT_FILE, AGENT_META_FILE, LIBRARY_AGENTS_FEATURE, AGENT_DIRS, agentFileName } from '../../../agent/src/armory/agentfmt.mjs';
+import { agentReaches } from './library.mjs';
 import { importFetch, checkImportUrl, LIBRARY_IMPORT_FEATURE, IMPORT_LIMITS, IMPORT_REFUSALS, normPath } from '../../../agent/src/armory/libimport.mjs';
 import { filesHash, skillFilesHash, resolveSection } from '../../../agent/src/armory/model.mjs';
 import { appliesTo } from '../../../agent/src/armory/toolmeta.mjs';
@@ -50,10 +52,18 @@ const ROLE_SETTINGS_SET = ['replacePrompt', 'model', 'effort', 'title', 'descrip
 type ProjectSkillsOverview = { overview(refresh: boolean, actor: string, o?: { budgetMs?: number; age?: Age }): Promise<any> };
 /** 0.24.0: the projects registry (ProjectsService): per project `cells[node]` = { state, path }. */
 type ProjectsSource = { overview(refresh?: boolean, o?: { budgetMs?: number }): Promise<any> };
-/** Project bindings in mode link (delivered by agents with library-projects), optionally only those covering `node`. */
-const linkBindings = (records: Binding[] | null | undefined, node?: string) => (records || []).filter(b => b?.target?.type === 'project' && (b.target as any).mode === 'link' && b.item?.kind === 'skill' && Array.isArray(b.machines) && (!node || b.machines.includes(node)));
-/** 0.24.1: project bindings of skills in mode repo (kept as files in the repository), optionally only those covering `node`. */
-const repoBindings = (records: Binding[] | null | undefined, node?: string) => (records || []).filter(b => b?.target?.type === 'project' && (b.target as any).mode === 'repo' && b.item?.kind === 'skill' && Array.isArray(b.machines) && (!node || b.machines.includes(node)));
+/** 0.27.0: the item kinds a project binding delivers (skills and agents; a role in a project is a note only). */
+const PROJECT_KINDS = ['skill', 'agent'];
+/** Project bindings in mode link (delivered by agents with library-projects), optionally only those covering `node`. 0.27.0: agents too. */
+const linkBindings = (records: Binding[] | null | undefined, node?: string) => (records || []).filter(b => b?.target?.type === 'project' && (b.target as any).mode === 'link' && PROJECT_KINDS.includes(b.item?.kind) && Array.isArray(b.machines) && (!node || b.machines.includes(node)));
+/** 0.24.1: project bindings of skills in mode repo (kept as files in the repository), optionally only those covering `node`. 0.27.0: agents too. */
+const repoBindings = (records: Binding[] | null | undefined, node?: string) => (records || []).filter(b => b?.target?.type === 'project' && (b.target as any).mode === 'repo' && PROJECT_KINDS.includes(b.item?.kind) && Array.isArray(b.machines) && (!node || b.machines.includes(node)));
+/** The key of one armory.libraryRepo.status answer (node, project; agents separately since 0.27.0). */
+const repoStatusKey = (node: string, pid: string, kind: string) => kind === 'agent' ? `${node}\0${pid}\0agent` : `${node}\0${pid}`;
+/** 0.27.0: `kind` of a repo route body: skill (default) or agent. */
+const repoKind = (k: unknown): 'skill' | 'agent' => k === undefined || k === null || k === 'skill' ? 'skill' : k === 'agent' ? 'agent' : (() => { throw new HttpError(400, 'PARAMS', 'kind: skill or agent'); })();
+/** 0.27.0: the library item a project place row or a repo status belongs to (an agent and a skill may share a name). */
+const placeKind = (c: any): 'skill' | 'agent' => isAgentPlace(c?.place) ? 'agent' : 'skill';
 /** The registry's checkout of every project on one node (path only for a checkout in state ok). */
 export function checkoutsOf(po: any, node: string): Record<string, ProjectCheckout> {
   return Object.fromEntries((po?.projects || []).map((p: any) => { const c = p.cells?.[node]; return [p.id, { path: c?.state === 'ok' && c.path ? c.path : null, state: c?.state || 'missing' }]; }));
@@ -171,7 +181,8 @@ export const AUTO_DEPLOY_MS = 120_000;
 export const AUTO_DEPLOY_ACTOR = 'auto:armory';
 const AUTO_DEPLOY_LAST = 20;
 /** change kinds an automatic deploy writes (plus roles: dir:roles/<name>); rules, MCP, settings, guards, marketplaces, team project settings wait for Deploy */
-const AUTO_KINDS = new Set(['skill', 'codexSkill', 'antigravitySkill', 'library-project']);
+// 0.27.0: library agents (agent, codexAgent, antigravityAgent) are deployed automatically like skills
+const AUTO_KINDS = new Set(['skill', 'codexSkill', 'antigravitySkill', 'library-project', 'agent', 'codexAgent', 'antigravityAgent']);
 const AUTO_ACTIONS = new Set(['create', 'update', 'delete']);
 export const autoEligible = (c: { item: string; kind?: string | null; action: string }) => AUTO_ACTIONS.has(c.action) && (AUTO_KINDS.has(String(c.kind)) || c.item.startsWith('dir:roles/'));
 export interface AutoDeploySettings { enabled: boolean; changedAt: string | null; changedBy: string | null }
@@ -549,7 +560,7 @@ export class ArmoryService {
       if (b?.target?.type !== 'project') continue;
       const label = `bindings.json: ${b.id} (${b.item?.kind} ${b.item?.section}/${b.item?.name} -> project ${(b.target as any).project})`;
       if ((b.target as any).mode !== 'link') notes.push(`${label}: ${PROJECT_TARGET_NOTE}`);
-      else if (b.item?.kind !== 'skill') notes.push(`${label}: ${PROJECT_ROLE_NOTE}`);
+      else if (!PROJECT_KINDS.includes(b.item?.kind)) notes.push(`${label}: ${PROJECT_ROLE_NOTE}`);
     }
     return { source: 'bindings', reason: null, armory: home.name, present: true, records, errors, notes, hash: sha256(f.text ?? '') };
   }
@@ -559,7 +570,7 @@ export class ArmoryService {
     const st = this.bindingsState(armories, loadErrors);
     if (st.source === 'bindings') {
       if (st.errors.length || !st.records) throw new HttpError(409, 'BAD_BINDINGS', `${st.armory}: bindings.json is invalid, so skills and roles cannot be previewed or deployed until it is fixed (Armory > Library): ${st.errors.slice(0, 5).join('; ')}${st.errors.length > 5 ? ` (and ${st.errors.length - 5} more)` : ''}`);
-      return this.replacePromptGate(node, this.libraryGate(node, st.records, pr.error, this.roleRefsNote(node, computeDesired(node, armories, { bindings: st.records, projects: pr.checkouts, codexReadsClaude: pr.codexReadsClaude }))));
+      return this.replacePromptGate(node, this.agentsGate(node, st.records, this.libraryGate(node, st.records, pr.error, this.roleRefsNote(node, computeDesired(node, armories, { bindings: st.records, projects: pr.checkouts, codexReadsClaude: pr.codexReadsClaude })))));
     }
     const d = computeDesired(node, armories);
     if (st.reason === 'agent-too-old') d.notes.push(`${st.armory}: the agent holding it does not read bindings.json (upgrade it to 0.23.0) - skills and roles follow the node mappings`);
@@ -583,6 +594,26 @@ export class ArmoryService {
       delete d.libraryProjects;
       if (linked) d.notes.push(`${node}: the agent is too old for library skills in projects (it does not announce ${LIBRARY_PROJECTS_FEATURE}) - project skills are skipped until it is upgraded`);
     }
+    return d;
+  }
+
+  /** 0.27.0: does the node's agent write library agents (DesiredTool.agents, project agent places, repo branches)? */
+  libraryAgentsSupported(node: string): boolean {
+    const m = this.hub.machines.get(node);
+    return !!m && m.conn.status === 'online' && (m.conn.info?.features || []).includes(LIBRARY_AGENTS_FEATURE);
+  }
+
+  /**
+   * 0.27.0: agents go only to an agent that announces library-agents. For an older (or offline) one the fields are left
+   * out (absent = leave agents alone, never "remove them") and, when agent bindings cover the node, the preview says so.
+   */
+  private agentsGate(node: string, records: Binding[], d: DesiredNode): DesiredNode {
+    if (this.libraryAgentsSupported(node)) return d;
+    let had = false;
+    for (const t of Object.values(d.tools || {})) if (t && 'agents' in t) { had = had || !!t.agents?.length; delete t.agents; }
+    for (const e of d.libraryProjects || []) { had = had || !!e.agents?.length || !!e.heldAgents?.length; delete e.agents; delete e.heldAgents; }
+    const bound = records.some(b => b?.item?.kind === 'agent' && Array.isArray(b.machines) && b.machines.includes(node));
+    if (had || bound) d.notes.push(`${node}: the agent is too old for library agents (it does not announce ${LIBRARY_AGENTS_FEATURE}; upgrade it to 0.27.0) - agents are skipped there until it is upgraded`);
     return d;
   }
 
@@ -674,16 +705,18 @@ export class ArmoryService {
         out.push(row);
         const m = this.hub.machines.get(node)!;
         const cell = p?.cells?.[node];
-        if (b.item?.kind !== 'skill') { row.state = 'not delivered'; row.reason = PROJECT_ROLE_NOTE; continue; }
+        if (!PROJECT_KINDS.includes(b.item?.kind)) { row.state = 'not delivered'; row.reason = PROJECT_ROLE_NOTE; continue; }
         if (t.mode === 'repo') { this.fillRepoRow(row, b, armories, p, statuses); continue; }
+        const isAgent = b.item.kind === 'agent';
         if (t.mode !== 'link') { row.state = 'not delivered'; row.reason = PROJECT_TARGET_NOTE; continue; }
         if (!p) { row.state = 'unknown project'; row.reason = `${t.project} is not in the projects registry - nothing is delivered`; continue; }
         if (m.conn.status !== 'online') { row.state = 'offline'; row.reason = `${node} is offline`; continue; }
         if (!this.libraryProjectsSupported(node)) { row.state = 'old agent'; row.reason = `the agent on ${node} is too old for library skills in projects - project skills are skipped`; continue; }
+        if (isAgent && !this.libraryAgentsSupported(node)) { row.state = 'old agent'; row.reason = `the agent on ${node} is too old for library agents (it does not announce ${LIBRARY_AGENTS_FEATURE}) - project agents are skipped`; continue; }
         if (cell?.state !== 'ok' || !cell.path) { row.state = 'no checkout'; row.reason = `no checkout of ${t.project} on ${node}${cell?.state ? ` (${cell.state})` : ''}`; continue; }
         const pv = previews.get(node);
         if (!pv || 'error' in pv) { row.state = 'error'; row.reason = pv && 'error' in pv ? pv.error : 'not read'; continue; }
-        row.places = pv.changes.filter((c: any) => c.place?.project === t.project && c.place?.name === b.item.name).map((c: any) => ({ key: c.item, dir: c.place.dir, worktree: c.place.worktree, path: c.path, state: c.state, reason: c.reason ?? null, notes: (c.notes || []).filter((n: string) => n !== c.reason) }));
+        row.places = pv.changes.filter((c: any) => c.place?.project === t.project && c.place?.name === b.item.name && placeKind(c) === b.item.kind).map((c: any) => ({ key: c.item, dir: c.place.dir, worktree: c.place.worktree, path: c.path, state: c.state, reason: c.reason ?? null, notes: (c.notes || []).filter((n: string) => n !== c.reason) }));
         const has = (s: string) => row.places.find((x: any) => x.state === s);
         const pick = has('conflict') || has('drift') || has('create') || has('update') || has('remove');
         if (!row.places.length) { row.state = 'not delivered'; row.reason = 'nothing to deliver for these tools'; }
@@ -720,22 +753,29 @@ export class ArmoryService {
       const bs = repoBindings(recs, node).filter(b => !o.project || (b.target as any).project === o.project);
       if (!bs.length || !this.libraryRepoSupported(node)) continue;
       const checkouts = checkoutsOf(reg, node);
-      for (const pid of new Set(bs.map(b => (b.target as any).project as string))) {
-        const path = checkouts[pid]?.path;
-        if (!path) continue;
-        const names = [...new Set(bs.filter(b => (b.target as any).project === pid).map(b => b.item.name))].sort();
-        const call = () => this.hub.call({ actor }, node, 'armory.libraryRepo.status', { project: path, skills: names, fetch: o.fetch === true });
-        // 0.23.3: a view takes the repository status from the cache (a short lifetime, refreshed in the background);
-        // fetch, the routes that act on a repository and every other caller ask the agent now
-        jobs.push((async () => {
-          try {
-            if ((o.mode === 'view' || o.mode === 'fresh') && !o.fetch) {
-              const c = await this.repoCache.get(`${node}\0${pid}\0${path}\0${names.join(',')}`, call, { fresh: o.mode === 'fresh' });
-              o.age?.note(c.at);
-              out.set(`${node}\0${pid}`, c.value);
-            } else out.set(`${node}\0${pid}`, await call());
-          } catch (e: any) { out.set(`${node}\0${pid}`, { error: e.message || String(e) }); }
-        })());
+      // 0.27.0: skills and agents are asked separately (kind agent: an agent with library-agents only)
+      for (const kind of ['skill', 'agent'] as const) {
+        const kb = bs.filter(b => b.item.kind === kind);
+        if (!kb.length || (kind === 'agent' && !this.libraryAgentsSupported(node))) continue;
+        for (const pid of new Set(kb.map(b => (b.target as any).project as string))) {
+          const path = checkouts[pid]?.path;
+          if (!path) continue;
+          const names = [...new Set(kb.filter(b => (b.target as any).project === pid).map(b => b.item.name))].sort();
+          const params = kind === 'skill' ? { project: path, skills: names, fetch: o.fetch === true } : { project: path, kind: 'agent', agents: names, fetch: o.fetch === true };
+          const call = () => this.hub.call({ actor }, node, 'armory.libraryRepo.status', params);
+          const key = repoStatusKey(node, pid, kind);
+          // 0.23.3: a view takes the repository status from the cache (a short lifetime, refreshed in the background);
+          // fetch, the routes that act on a repository and every other caller ask the agent now
+          jobs.push((async () => {
+            try {
+              if ((o.mode === 'view' || o.mode === 'fresh') && !o.fetch) {
+                const c = await this.repoCache.get(`${key}\0${path}\0${names.join(',')}`, call, { fresh: o.mode === 'fresh' });
+                o.age?.note(c.at);
+                out.set(key, c.value);
+              } else out.set(key, await call());
+            } catch (e: any) { out.set(key, { error: e.message || String(e) }); }
+          })());
+        }
       }
     }
     await Promise.all(jobs);
@@ -752,24 +792,63 @@ export class ArmoryService {
     if (!p) return set('unknown project', `${pid} is not in the projects registry - nothing is delivered`);
     if (m.conn.status !== 'online') return set('offline', `${node} is offline`);
     if (!this.libraryRepoSupported(node)) return set('old agent', `the agent on ${node} is too old for library skills kept in repositories (it does not announce ${LIBRARY_REPO_FEATURE})`);
+    const isAgent = b.item.kind === 'agent';
+    if (isAgent && !this.libraryAgentsSupported(node)) return set('old agent', `the agent on ${node} is too old for library agents kept in repositories (it does not announce ${LIBRARY_AGENTS_FEATURE})`);
     if (cell?.state !== 'ok' || !cell.path) return set('no checkout', `no checkout of ${pid} on ${node}${cell?.state ? ` (${cell.state})` : ''}`);
-    const st = statuses.get(`${node}\0${pid}`);
+    const st = statuses.get(repoStatusKey(node, pid, b.item.kind));
     if (!st) return set('error', 'not read');
     if (st.error) return set('error', st.error);
     if (st.ok === false) return set('error', `${st.refused}: ${st.detail}`);
     if (!st.base) return set('error', REPO_REASONS.noBase(st.project));
-    const lib = armories.find(a => a.name === b.item.section)?.skills[b.item.name];
-    if (!lib) return set('error', `section ${b.item.section} has no skill "${b.item.name}"`);
-    const s = (st.skills || []).find((x: any) => x.name === b.item.name);
-    const r = repoSkillState({ hash: lib.hash, section: b.item.section }, s, st.base);
+    const a = armories.find(x => x.name === b.item.section);
+    const lib = isAgent ? a?.agents?.[b.item.name] : a?.skills[b.item.name];
+    if (!lib) return set('error', `section ${b.item.section} has no ${b.item.kind} "${b.item.name}"`);
+    const s = ((isAgent ? st.agents : st.skills) || []).find((x: any) => x.name === b.item.name);
+    let r = repoSkillState({ hash: lib.hash, section: b.item.section }, s, st.base);
+    // 0.27.0: an agent is in sync only when the files rendered for Codex and Antigravity are what the library renders now
+    let derived: any = null;
+    const extra: string[] = [];
+    if (isAgent) {
+      const want = this.repoAgentFiles(a!, b.item.name, b.tools || []);
+      derived = Object.fromEntries((['codex', 'antigravity'] as const).map(t => {
+        const w = want.files.find(f => f.tool === t);
+        const d = s?.derived?.[t];
+        return [t, { path: d?.path ?? `${AGENT_DIRS[t].project}/${agentFileName(t, b.item.name)}`, wanted: !!w, libraryHash: w ? sha256(w.content) : null, defaultHash: d?.defaultHash ?? null, worktreeHash: d?.worktreeHash ?? null }];
+      }));
+      const stale = Object.values<any>(derived).some(x => x.wanted && x.defaultHash !== x.libraryHash);
+      if (r.state === 'in sync' && stale) r = { state: 'library newer', reason: REPO_REASONS.newerFiles, branch: null };
+      extra.push(...want.errors);
+    }
     set(r.state, r.reason);
     row.repo = {
+      ...(derived ? { derived } : {}),
       path: st.project, base: st.base, baseCommit: st.baseCommit, checkoutBranch: st.checkoutBranch ?? null, fetched: st.fetched ?? null,
       libraryHash: lib.hash, defaultHash: s?.defaultHash ?? null, worktreeHash: s?.worktreeHash ?? null, marker: s?.marker ?? null, worktreeMarker: s?.worktreeMarker ?? null,
       branch: r.branch ? { branch: r.branch.branch, worktree: r.branch.worktree, commit: r.branch.commit, merged: r.branch.merged } : null,
       branches: (s?.branches || []).map((x: any) => ({ branch: x.branch, worktree: x.worktree, commit: x.commit, merged: x.merged, current: x.hash === lib.hash })),
-      notes: st.notes || [],
+      notes: [...(st.notes || []), ...extra],
     };
+  }
+
+  /**
+   * 0.27.0: the files a prepared branch puts into a repository for one library agent: the canon
+   * .claude/agents/<name>.md always (the marker .claude/agents/.library.json and the status hashes follow it), plus
+   * the Codex and Antigravity renderings for the binding's tools the agent reaches. Paths as armory.libraryRepo.prepare
+   * takes them. `errors` = tools it cannot be rendered for (left out).
+   */
+  repoAgentFiles(a: LoadedArmory, name: string, tools: string[]): { files: { tool: ToolId; path: string; content: string }[]; errors: string[] } {
+    const ag = a.agents?.[name];
+    const out: { tool: ToolId; path: string; content: string }[] = [];
+    const errors: string[] = [];
+    if (!ag) return { files: out, errors: [`section ${a.name} has no agent "${name}"`] };
+    const md = text(ag.files.find(f => f.path === AGENT_FILE) || null) || '';
+    for (const t of TOOL_IDS) {
+      if (t !== 'claude' && (!tools.includes(t) || !agentReaches(ag, t, name))) continue;
+      const r = renderAgent(t, name, md, ag.meta, `${a.name}/${name}`);
+      if ('error' in r) { errors.push(`agent ${name} is not rendered for ${toolMeta(t).label}: ${r.error}`); continue; }
+      out.push({ tool: t, path: `${AGENT_DIRS[t].project}/${r.file}`, content: r.content });
+    }
+    return { files: out, errors };
   }
 
   /** 0.24.1: library view rows of the repo bindings (optionally one node / one project), asking the agents now. */
@@ -816,17 +895,18 @@ export class ArmoryService {
   }
 
   /** The machine, its checkout and the repo bindings of a project for prepare / accept (refusals as HTTP errors). */
-  private repoTarget(records: Binding[], reg: any, project: unknown, machine: unknown) {
+  private repoTarget(records: Binding[], reg: any, project: unknown, machine: unknown, kind: 'skill' | 'agent' = 'skill') {
     const pid = String(project || ''), node = String(machine || '');
     if (!pid) throw bad('project: a project id');
     if (!node) throw bad('machine: the machine whose checkout is used');
     const m = this.hub.get(node);
-    const bound = repoBindings(records, node).filter(b => (b.target as any).project === pid);
-    if (!bound.length) throw bad(`no skill is bound to ${pid} in mode "repo" on ${node}`, 'NOT_BOUND', 404);
+    const bound = repoBindings(records, node).filter(b => (b.target as any).project === pid && b.item.kind === kind);
+    if (!bound.length) throw bad(`no ${kind} is bound to ${pid} in mode "repo" on ${node}`, 'NOT_BOUND', 404);
     const p = (reg?.projects || []).find((x: any) => x.id === pid);
     if (!p) throw bad(`${pid} is not in the projects registry`, 'UNKNOWN_PROJECT', 404);
     if (m.conn.status !== 'online') throw bad(`${node} is offline`, 'OFFLINE', 503);
     if (!this.libraryRepoSupported(node)) throw bad(`${node}: the agent is too old for library skills kept in repositories (it does not announce ${LIBRARY_REPO_FEATURE}) - upgrade it`, 'UNSUPPORTED', 501);
+    if (kind === 'agent' && !this.libraryAgentsSupported(node)) throw bad(`${node}: the agent is too old for library agents (it does not announce ${LIBRARY_AGENTS_FEATURE}) - upgrade it`, 'UNSUPPORTED', 501);
     const cell = checkoutsOf(reg, node)[pid];
     if (!cell?.path) throw bad(`no checkout of ${pid} on ${node} (${cell?.state || 'missing'})`, 'NO_CHECKOUT', 409);
     return { pid, node, p, path: cell.path, bound };
@@ -838,6 +918,8 @@ export class ArmoryService {
    * pushes, merges or messages anyone; the response carries the instruction text for whoever merges it.
    */
   async repoPrepare(body: any, actor: string) {
+    const kind = repoKind(body?.kind);
+    if (kind === 'agent') return this.repoPrepareAgents(body, actor);
     const { armories, records, reg } = await this.repoContext(actor);
     const { pid, node, p, path, bound } = this.repoTarget(records, reg, body?.project, body?.machine);
     const want: string[] | null = body?.skills === undefined || body?.skills === null ? null : Array.isArray(body.skills) ? body.skills.map(String) : (() => { throw bad('skills: a list of skill names'); })();
@@ -872,11 +954,57 @@ export class ArmoryService {
   }
 
   /**
+   * 0.27.0: POST /api/armory/library/repo/prepare {kind: "agent", project, machine, agents?, branch?, confirm?}: the
+   * same for library agents. The hub renders the files (repoAgentFiles) and sends them with the paths the agent accepts
+   * (.claude/agents/<n>.md, .codex/agents/<n>.toml, .agents/agents/<n>.md); every refusal of the skill prepare applies.
+   */
+  private async repoPrepareAgents(body: any, actor: string) {
+    const { armories, records, reg } = await this.repoContext(actor);
+    const { pid, node, p, path, bound } = this.repoTarget(records, reg, body?.project, body?.machine, 'agent');
+    const want: string[] | null = body?.agents === undefined || body?.agents === null ? null : Array.isArray(body.agents) ? body.agents.map(String) : (() => { throw bad('agents: a list of agent names'); })();
+    if (body?.branch !== undefined && body?.branch !== null && typeof body.branch !== 'string') throw bad('branch: a branch name');
+    const byName = new Map<string, { section: string; tools: Set<string> }>();
+    for (const b of bound) {
+      const cur = byName.get(b.item.name);
+      if (cur && cur.section !== b.item.section) throw bad(`two repo bindings put different agents named ${b.item.name} into ${pid} (${cur.section}, ${b.item.section})`, 'CONFLICT', 409);
+      if (cur) for (const t of b.tools || []) cur.tools.add(t); else byName.set(b.item.name, { section: b.item.section, tools: new Set(b.tools || []) });
+    }
+    for (const n of want || []) if (!byName.has(n)) throw bad(`${n} is not bound to ${pid} in mode "repo" on ${node}`, 'NOT_BOUND', 404);
+    const names = (want || [...byName.keys()]).filter((n, i, a) => a.indexOf(n) === i).sort();
+    if (!names.length) throw bad('agents: at least one agent');
+    const notes: string[] = [];
+    const agents = names.map(n => {
+      const b = byName.get(n)!;
+      const a = armories.find(x => x.name === b.section);
+      const ag = a?.agents?.[n];
+      if (!a || !ag) throw bad(`section ${b.section} has no agent "${n}"`, 'NOT_FOUND', 404);
+      if (ag.errors.length) throw bad(`${b.section}/${n}: the agent has errors - fix it first (${ag.errors.join('; ')})`, 'BAD_AGENT', 409);
+      const r = this.repoAgentFiles(a, n, [...b.tools]);
+      notes.push(...r.errors);
+      return { name: n, section: b.section, hash: ag.hash, files: r.files.map(f => ({ path: f.path, content: f.content })) };
+    });
+    const confirm = body?.confirm === true;
+    const r = await this.hub.call({ actor }, node, 'armory.libraryRepo.prepare', { project: path, kind: 'agent', agents, ...(body?.branch ? { branch: body.branch } : {}), confirm });
+    const base = { kind: 'agent', project: pid, projectName: p?.name ?? null, machine: node, path: r.project ?? path, dryRun: !confirm, refused: r.ok === false ? r.refused : null, detail: r.ok === false ? r.detail : null,
+      branch: r.branch ?? null, worktree: r.worktree ?? null, base: r.base ?? null, baseCommit: r.baseCommit ?? null, agents: r.agents ?? agents.map(x => ({ name: x.name, section: x.section, hash: x.hash, files: x.files.map(f => f.path) })), notes };
+    if (!confirm) return { ...base, written: false };
+    if (r.ok === false) {
+      this.history(actor, 'library.repo.prepare', { node, summary: `refused to prepare a branch with agents in ${pid}: ${r.refused}`, ok: false, error: `${r.refused}: ${r.detail}`, data: { project: pid, agents: names, cleanup: r.cleanup ?? null } });
+      throw new HttpError(409, 'REFUSED', `${r.refused}: ${r.detail}`, { refused: r.refused, detail: r.detail, cleanup: r.cleanup ?? null });
+    }
+    const instruction = repoInstruction({ projectName: p?.name ?? null, project: pid, machine: node, branch: r.branch, worktree: r.worktree, commit: r.commit, base: r.base, baseCommit: r.baseCommit, skills: agents.map(x => ({ name: x.name, section: x.section })) }).replace('with library skills', 'with library agents').replace('\nSkills: ', '\nAgents: ');
+    this.history(actor, 'library.repo.prepare', { node, summary: `prepared branch ${r.branch} in ${pid} on ${node} (agents ${names.join(', ')}); not pushed`, data: { project: pid, branch: r.branch, worktree: r.worktree, commit: r.commit, agents: names } });
+    return { ...base, written: true, commit: r.commit, files: r.files ?? [], pushed: false, instruction };
+  }
+
+  /**
    * POST /api/armory/library/repo/accept {project, machine, name, section, from?, confirm?}: the skill's files from the
    * repository (working tree or default branch) into the library section, replacing the library skill through the
    * same write path as addSkill with replace. Without confirm the diff summary only.
    */
   async repoAccept(body: any, actor: string) {
+    const kind = repoKind(body?.kind);
+    if (kind === 'agent') return this.repoAcceptAgent(body, actor);
     const { armories, records, reg } = await this.repoContext(actor);
     const { pid, node, p, path, bound } = this.repoTarget(records, reg, body?.project, body?.machine);
     const name = String(body?.name || ''), section = String(body?.section || '');
@@ -894,6 +1022,37 @@ export class ArmoryService {
     const out = { project: pid, projectName: p?.name ?? null, machine: node, name, section, from, path: r.project, base: r.base ?? null, baseCommit: r.baseCommit ?? null, hash: r.hash, libraryHash: cur.hash, same, ...d };
     if (body?.confirm !== true || same) return { ...out, written: false, commit: null };
     const w = await this.addSkill(section, name, files, { replace: true, message: `Accept skill ${name} from ${pid}`, action: 'library.repo.accept', summary: `accepted ${section}/${name} from ${pid} on ${node} (${from}: ${d.added.length} added, ${d.removed.length} removed, ${d.changed.length} changed)`, node }, actor);
+    this.pendingCache = null;
+    return { ...out, written: true, paths: w.paths, commit: w.commit };
+  }
+
+  /**
+   * 0.27.0: POST /api/armory/library/repo/accept {kind: "agent", project, machine, name, section, from?, confirm?}:
+   * .claude/agents/<name>.md from the repository into agents/<name>/AGENT.md (longhall.json kept). The Codex and
+   * Antigravity files in the repository are renderings: they are never read back.
+   */
+  private async repoAcceptAgent(body: any, actor: string) {
+    const { armories, records, reg } = await this.repoContext(actor);
+    const { pid, node, p, path, bound } = this.repoTarget(records, reg, body?.project, body?.machine, 'agent');
+    const name = String(body?.name || ''), section = String(body?.section || '');
+    if (!validName(name)) throw bad('name: an agent name');
+    if (!bound.some(b => b.item.name === name && b.item.section === section)) throw bad(`${section}/${name} is not bound to ${pid} in mode "repo" on ${node}`, 'NOT_BOUND', 404);
+    const from = body?.from === undefined || body?.from === null || body?.from === 'worktree' ? 'worktree' : body?.from === 'default' ? 'default' : (() => { throw bad('from: worktree | default'); })();
+    const a = armories.find(x => x.name === section);
+    const cur = a?.agents?.[name];
+    if (!a || !cur) throw bad(`section ${section} has no agent "${name}"`, 'NOT_FOUND', 404);
+    const r = await this.hub.call({ actor }, node, 'armory.libraryRepo.read', { project: path, kind: 'agent', name, from });
+    if (r.ok === false) throw new HttpError(409, 'REFUSED', `${r.refused}: ${r.detail}`, { refused: r.refused, detail: r.detail });
+    const files: TreeFile[] = (r.files || []).filter((f: TreeFile) => f.path === AGENT_FILE).map((f: any) => ({ path: AGENT_FILE, content: f.content, encoding: f.encoding === 'base64' ? 'base64' : 'utf8', size: f.size ?? Buffer.byteLength(f.content) }));
+    if (!files.length) throw bad(`${pid} on ${node} has no .claude/agents/${name}.md (${from})`, 'NOT_FOUND', 404);
+    const d = filesDiff(cur.files, files);
+    const same = !d.added.length && !d.removed.length && !d.changed.length;
+    const out = { kind: 'agent', project: pid, projectName: p?.name ?? null, machine: node, name, section, from, path: r.project, base: r.base ?? null, baseCommit: r.baseCommit ?? null, hash: r.hash ?? filesHash(files), libraryHash: cur.hash, same, ...d };
+    if (body?.confirm !== true || same) return { ...out, written: false, commit: null };
+    const md = text(files[0])!;
+    const errs = agentErrors(name, [{ path: AGENT_FILE, content: md }], cur.meta);
+    if (errs.length) throw bad(`the repository's agent cannot be accepted: ${errs.join('; ')}`, 'BAD_AGENT');
+    const w = await this.addAgent(section, name, md, undefined, { replace: true, message: `Accept agent ${name} from ${pid}`, action: 'library.repo.accept', summary: `accepted agent ${section}/${name} from ${pid} on ${node} (${from})`, node }, actor);
     this.pendingCache = null;
     return { ...out, written: true, paths: w.paths, commit: w.commit };
   }
@@ -1142,6 +1301,156 @@ export class ArmoryService {
       const after = this.skillState(await this.load(section, actor, true), section, name);
       return { ok: true, changed: true, section, name, hash: after.hash, libraryHash: after.libraryHash, paths: w.paths, commit: w.commit };
     });
+  }
+
+  // ---------- library agents (0.27.0) ----------
+
+  /** A library agent with AGENT.md and its armory-side longhall.json, the hashes an edit checks and the file per tool. */
+  private agentState(a: LoadedArmory, section: string, name: string) {
+    const g = a.agents?.[name];
+    if (!g) throw new HttpError(404, 'NOT_FOUND', `section ${section} has no agent "${name}"`);
+    const mf = a.files.get(`agents/${name}/${AGENT_META_FILE}`) || null;
+    const meta = mf ? { ...mf, path: AGENT_META_FILE } : null;
+    const all = [...g.files, ...(meta ? [meta] : [])].sort((x, y) => x.path.localeCompare(y.path));
+    const md = text(g.files.find(f => f.path === AGENT_FILE) || null) || '';
+    const rendered: Record<string, any> = {};
+    for (const t of TOOL_META) {
+      if (!appliesTo(g.meta, t.id)) { rendered[t.id] = { error: `agents/${name}/${AGENT_META_FILE} excludes ${t.label}` }; continue; }
+      const r = renderAgent(t.id, name, md, g.meta, `${section}/${name}`);
+      rendered[t.id] = 'error' in r ? { error: r.error } : { file: r.file, dir: AGENT_DIRS[t.id].user, projectDir: AGENT_DIRS[t.id].project, content: r.content, contentHash: r.contentHash };
+    }
+    return { section, kind: a.kind, name, description: g.description, hash: filesHash(all), libraryHash: g.hash, files: all.map(f => ({ path: f.path, encoding: f.encoding, content: f.content, size: f.size })), meta: g.meta ?? null, metaError: g.metaError ?? null, errors: g.errors, source: g.meta?.source ?? null, rendered };
+  }
+
+  /** GET /api/armory/library/agent?section=&name= */
+  async libraryAgent(q: { section?: string | null; name?: string | null }, actor = 'system') {
+    const section = String(q.section || ''), name = String(q.name || '');
+    if (!validName(section)) throw bad('section: an armory name');
+    if (!validName(name)) throw bad('name: an agent name');
+    this.ref(section);
+    return this.agentState(await this.load(section, actor, true), section, name);
+  }
+
+  /**
+   * POST /api/armory/library/agent {section, name, files: [{path: "AGENT.md", content}, {path: "longhall.json", content}?],
+   * expectHash | create: true}: replaces AGENT.md (and longhall.json when it is listed; else it is kept) of a library
+   * agent, or creates a new one with create. An AGENT.md or longhall.json that would make the agent undeliverable is
+   * refused (BAD_AGENT). Removing an agent goes through the armory file removal (refused while bindings name it).
+   */
+  async editAgent(body: any, actor: string) {
+    return this.serial(async () => {
+      const section = String(body?.section || ''), name = String(body?.name || '');
+      if (!validName(section)) throw bad('section: an armory name');
+      if (!validName(name)) throw bad('name: an agent name (letters, digits, . _ -)');
+      this.ref(section);
+      const raw = body?.files;
+      if (!Array.isArray(raw) || !raw.length || raw.length > 2) throw bad(`files: ${AGENT_FILE} and optionally ${AGENT_META_FILE}, as {path, content}`);
+      let md: string | null = null, metaText: string | null = null;
+      for (const f of raw) {
+        if (f?.path !== AGENT_FILE && f?.path !== AGENT_META_FILE) throw bad(`files: ${JSON.stringify(f?.path ?? null)} - an agent holds only ${AGENT_FILE} and ${AGENT_META_FILE}`);
+        if (typeof f.content !== 'string') throw bad(`files: ${f.path}: content must be a string`);
+        if (f.encoding !== undefined && f.encoding !== 'utf8') throw bad(`files: ${f.path}: text only (encoding utf8)`);
+        if (Buffer.byteLength(f.content) > IMPORT_LIMITS.fileBytes) throw bad(`files: ${f.path} has ${Buffer.byteLength(f.content)} bytes (at most ${IMPORT_LIMITS.fileBytes})`, 'LIMITS');
+        if (f.path === AGENT_FILE) { if (md !== null) throw bad(`files: ${AGENT_FILE} twice`); md = f.content; }
+        else { if (metaText !== null) throw bad(`files: ${AGENT_META_FILE} twice`); metaText = f.content; }
+      }
+      if (md === null) throw bad(`files: an agent needs ${AGENT_FILE}`);
+      const a = await this.load(section, actor, true);
+      const exists = !!a.agents?.[name];
+      const create = body?.create === true;
+      if (create && exists) throw bad(`${section} already has an agent ${name}`, 'EXISTS', 409);
+      if (!create && !exists) throw new HttpError(404, 'NOT_FOUND', `section ${section} has no agent "${name}" (create: true makes a new one)`);
+      let meta: any;
+      const metaNow = exists ? a.files.get(`agents/${name}/${AGENT_META_FILE}`) : undefined;
+      const metaSrc = metaText ?? (metaNow ? text(metaNow) : null);
+      if (metaSrc !== null) { try { meta = JSON.parse(metaSrc); } catch (e: any) { throw bad(`agents/${name}/${AGENT_META_FILE}: invalid JSON (${e.message})`, 'BAD_META'); } }
+      if (metaText !== null) { const errs = metaErrors(meta); if (errs.length) throw bad(`agents/${name}/${AGENT_META_FILE}: ${errs.join('; ')}`, 'BAD_META'); }
+      const errs = agentErrors(name, [{ path: AGENT_FILE, content: md }, ...(metaSrc !== null ? [{ path: AGENT_META_FILE, content: metaSrc }] : [])], meta);
+      if (errs.length) throw new HttpError(400, 'BAD_AGENT', errs.join('; '), { errors: errs });
+      if (!create) {
+        const cur = this.agentState(a, section, name);
+        if (typeof body?.expectHash !== 'string' || !body.expectHash) throw bad('expectHash: hash from GET /api/armory/library/agent');
+        const fresh = body.expectHash === cur.hash || (metaText === null && body.expectHash === cur.libraryHash);
+        if (!fresh) throw new HttpError(409, 'STALE', `${section}/${name} changed since it was read: reload it and make the change again`, { current: cur });
+        const next = filesHash([{ path: AGENT_FILE, content: md, encoding: 'utf8', size: Buffer.byteLength(md) }, ...(metaSrc !== null ? [{ path: AGENT_META_FILE, content: metaSrc, encoding: 'utf8' as const, size: Buffer.byteLength(metaSrc) }] : [])].sort((x, y) => x.path.localeCompare(y.path)));
+        if (next === cur.hash) return { ok: true, changed: false, created: false, section, name, hash: cur.hash, libraryHash: cur.libraryHash, paths: [], commit: null };
+      }
+      const w = await this.addAgent(section, name, md, metaText ?? undefined, { replace: exists, message: `${create ? 'Add' : 'Edit'} agent ${name}`, action: create ? 'library.agent.add' : 'library.agent.edit', summary: `${create ? 'added' : 'edited'} agent ${section}/${name}` }, actor);
+      this.pendingCache = null;
+      const after = this.agentState(await this.load(section, actor, true), section, name);
+      return { ok: true, changed: true, created: create, section, name, hash: after.hash, libraryHash: after.libraryHash, paths: w.paths, commit: w.commit };
+    });
+  }
+
+  /** 0.27.0: writes agents/<name>/AGENT.md (and longhall.json when given; else it is kept) into an armory, with auto-commit. */
+  async addAgent(armory: string, name: string, agentMd: string, metaText: string | undefined, o: { replace?: boolean; message: string; action: string; summary: string; node?: string | null }, actor: string) {
+    if (!validName(name)) throw bad('name: an agent name');
+    const ref = this.ref(armory);
+    const a = await this.load(armory, actor, true);
+    if (a.agents?.[name] && o.replace !== true) throw bad(`armory ${armory} already has an agent ${name} (replace: true overwrites it)`, 'EXISTS', 409);
+    const store = this.store(ref, actor);
+    await store.write(`agents/${name}/${AGENT_FILE}`, agentMd, 'utf8');
+    if (metaText !== undefined) await store.write(`agents/${name}/${AGENT_META_FILE}`, metaText, 'utf8');
+    const paths = [`agents/${name}`];
+    this.touch(armory);
+    const commit = await this.autoCommit(ref, paths, o.message, actor);
+    this.history(actor, o.action, { node: o.node ?? null, armory, summary: o.summary, data: { paths, commit } });
+    return { ok: true, armory, kind: a.kind ?? null, paths, commit };
+  }
+
+  /** 0.27.0: the checkout of a registered project on a machine whose agent reads project agents (refusals as HTTP errors). */
+  private async agentCheckout(project: unknown, machine: unknown) {
+    const pid = String(project || ''), node = String(machine || '');
+    if (!pid) throw bad('project: a project id (Projects)');
+    if (!node) throw bad('machine: a machine');
+    const m = this.hub.get(node);
+    if (!this.projectsSource) throw bad('this hub has no projects registry', 'NO_REGISTRY', 501);
+    const reg = await this.projectsSource.overview(false);
+    const p = (reg?.projects || []).find((x: any) => x.id === pid);
+    if (!p) throw bad(`${pid} is not in the projects registry`, 'UNKNOWN_PROJECT', 404);
+    if (m.conn.status !== 'online') throw bad(`${node} is offline`, 'OFFLINE', 503);
+    if (!this.libraryAgentsSupported(node)) throw bad(`${node}: the agent is too old for library agents (it does not announce ${LIBRARY_AGENTS_FEATURE}) - upgrade it`, 'UNSUPPORTED', 501);
+    const cell = checkoutsOf(reg, node)[pid];
+    if (!cell?.path) throw bad(`no checkout of ${pid} on ${node} (${cell?.state || 'missing'})`, 'NO_CHECKOUT', 409);
+    return { pid, name: p.name as string, node, path: cell.path };
+  }
+
+  /**
+   * GET /api/armory/library/project-agents?project=: the agents in .claude/agents of the registered projects' checkouts
+   * on every online machine with library-agents (armory.projectAgents.list per checkout, project = its path), merged:
+   * `section` names the library section when a binding connects the agent to that project. Machines that cannot be
+   * asked are listed with the reason.
+   */
+  async projectAgentsView(q: { project?: string | null }, actor = 'system') {
+    if (!this.projectsSource) throw bad('this hub has no projects registry', 'NO_REGISTRY', 501);
+    const reg = await this.projectsSource.overview(false);
+    const want = q.project ? String(q.project) : null;
+    const projects: any[] = (reg?.projects || []).filter((p: any) => !want || p.id === want);
+    if (want && !projects.length) throw bad(`${want} is not in the projects registry`, 'UNKNOWN_PROJECT', 404);
+    let records: Binding[] = [];
+    try { const { armories, errors } = await this.loadAll(actor); records = this.bindingsState(armories, errors).records || []; } catch {}
+    const sectionOf = (pid: string, name: string) => records.find(b => b?.item?.kind === 'agent' && b.item.name === name && b.target?.type === 'project' && (b.target as any).project === pid)?.item.section ?? null;
+    const agents: any[] = [], machines: any[] = [], errors: any[] = [];
+    await Promise.all([...this.hub.machines.keys()].map(async node => {
+      const m = this.hub.machines.get(node)!;
+      if (m.conn.status !== 'online') { machines.push({ machine: node, state: 'offline', reason: `${node} is offline` }); return; }
+      if (!this.libraryAgentsSupported(node)) { machines.push({ machine: node, state: 'old agent', reason: `the agent on ${node} does not announce ${LIBRARY_AGENTS_FEATURE} (upgrade it to 0.27.0)` }); return; }
+      const checkouts = checkoutsOf(reg, node);
+      machines.push({ machine: node, state: 'ok', reason: null });
+      await Promise.all(projects.filter(p => checkouts[p.id]?.path).map(async p => {
+        const path = checkouts[p.id].path!;
+        try {
+          const r = await this.hub.call({ actor }, node, 'armory.projectAgents.list', { project: path });
+          for (const x of r?.agents || []) {
+            if (!x || !validName(String(x.name || ''))) continue;
+            const section = sectionOf(p.id, x.name);
+            agents.push({ machine: node, project: p.id, projectName: p.name ?? null, checkout: x.checkout ?? path, name: x.name, description: x.description ?? null, path: x.path ?? null, hash: x.hash ?? null, ...(section ? { section } : {}) });
+          }
+        } catch (e: any) { errors.push({ machine: node, project: p.id, error: e.message || String(e) }); }
+      }));
+    }));
+    const by = (x: any, y: any) => String(x.project).localeCompare(String(y.project)) || String(x.name).localeCompare(String(y.name)) || String(x.machine).localeCompare(String(y.machine));
+    return { agents: agents.sort(by), machines: machines.sort((x, y) => x.machine.localeCompare(y.machine)), errors: errors.sort(by), at: new Date().toISOString() };
   }
 
   /** POST /api/armory/library/role-skills {section, role, add?, remove?, expectHash}: the role's skill reference list. */
@@ -1669,13 +1978,13 @@ export class ArmoryService {
     const st = this.bindingsState(armories, errors);
     const items: any[] = [], nodes: any[] = [], notes: string[] = [];
     const digests: Record<string, string> = {};
-    const anySection = (kind: 'skill' | 'role', n: string) => { const order = [...armories.filter(a => a.kind === 'personal'), ...armories.filter(a => a.kind === 'team')]; return order.find(a => (kind === 'skill' ? a.skills : a.roles)[n])?.name ?? null; };
+    const anySection = (kind: 'skill' | 'role' | 'agent', n: string) => { const order = [...armories.filter(a => a.kind === 'personal'), ...armories.filter(a => a.kind === 'team')]; return order.find(a => (kind === 'skill' ? a.skills : kind === 'role' ? a.roles : (a.agents || {}))[n])?.name ?? null; };
     // repo-mode places that need a branch (never part of a deploy), read while the machines are previewed
     const branchesP = (async () => {
       if (st.source !== 'bindings' || st.errors.length || !repoBindings(st.records).length) return [] as any[];
       const reg = this.projectsSource ? await this.registry(mode, age) : null;
       return (await this.repoRows(armories, st, reg, actor, { mode, age })).filter(x => x.state === 'library newer' || x.state === 'not in repo')
-        .map(x => ({ binding: x.binding, project: x.project, projectName: x.projectName, node: x.node, section: x.section, name: x.name, libraryKey: `skill:${x.section}/${x.name}`, state: x.state, reason: x.reason, path: x.repo?.path ?? null }));
+        .map(x => ({ binding: x.binding, project: x.project, projectName: x.projectName, node: x.node, kind: x.kind, section: x.section, name: x.name, libraryKey: `${x.kind === 'agent' ? 'agent' : 'skill'}:${x.section}/${x.name}`, state: x.state, reason: x.reason, path: x.repo?.path ?? null }));
     })().then(b => ({ b }), (e: any) => ({ e }));
     const per = await Promise.all(this.nodes().map(async n => {
       const enrolled = TOOL_IDS.filter(t => n.tools[t]?.enrolled);
@@ -1687,7 +1996,8 @@ export class ArmoryService {
         const ch = (r.changes || []).filter((c: any) => !['none', 'skip'].includes(c.action) && !!n.tools[c.tool || 'claude']?.enrolled);
         const skillSection = (tool: string, name: string) => (desired.tools?.[tool]?.skills || []).find(x => x.name === name)?.armory ?? anySection('skill', name);
         const roleSection = (name: string) => desired.dirs.find(x => x.rel === `roles/${name}`)?.armory ?? anySection('role', name);
-        const its = ch.map((c: any) => ({ key: `${n.name}|${c.item}`, node: n.name, item: c.item, kind: c.kind ?? null, tool: c.tool ?? 'claude', action: c.action, path: c.path ?? null, libraryKey: libraryKeyOf(c, skillSection, roleSection), ...(c.reason ? { reason: c.reason } : {}) }));
+        const agentSection = (tool: string, name: string) => (desired.tools?.[tool]?.agents || []).find(x => x.name === name)?.armory ?? anySection('agent', name);
+        const its = ch.map((c: any) => ({ key: `${n.name}|${c.item}`, node: n.name, item: c.item, kind: c.kind ?? null, tool: c.tool ?? 'claude', action: c.action, path: c.path ?? null, libraryKey: libraryKeyOf(c, skillSection, roleSection, agentSection), ...(c.reason ? { reason: c.reason } : {}) }));
         return { items: its, digest: desiredDigest(desired), node: { node: n.name, state: 'ok', count: ch.length, reason: null, notes: r.notes || [] } };
       } catch (e: any) {
         const reason = `${n.name} could not be previewed: ${e.message || e}`;
@@ -1738,8 +2048,18 @@ export class ArmoryService {
   }
 
   /** Reads the skill to import (project checkout, a machine's tool folder, or a git repository) - no write. */
-  private async importRead(from: any, sectionRef: ArmoryRef, actor: string) {
-    if (!from || typeof from !== 'object') throw bad('from: {type: "project", project, machine, dir?, name} | {type: "node", machine, tool, name} | {type: "git", url, ref?, path?}');
+  private async importRead(from: any, sectionRef: ArmoryRef, actor: string, kind: 'skill' | 'agent' = 'skill') {
+    if (!from || typeof from !== 'object') throw bad(kind === 'agent' ? 'from: {type: "project", project, machine, name} | {type: "git", url, ref?, path?}' : 'from: {type: "project", project, machine, dir?, name} | {type: "node", machine, tool, name} | {type: "git", url, ref?, path?}');
+    // 0.27.0: an agent from a project checkout (.claude/agents/<name>.md, armory.projectAgents.read) or from git
+    if (kind === 'agent' && from.type === 'project') {
+      const name = String(from.name || '');
+      if (!validName(name)) throw bad('from.name: the agent name (.claude/agents/<name>.md)');
+      const c = await this.agentCheckout(from.project, from.machine);
+      const r = await this.hub.call({ actor }, c.node, 'armory.projectAgents.read', { project: c.path, name });
+      if (r?.ok === false) throw new HttpError(409, 'REFUSED', `${r.refused}: ${r.detail}`, { refused: r.refused, detail: r.detail });
+      return { files: (r.files || []) as TreeFile[], name, from: { type: 'project', project: c.pid, machine: c.node, name }, source: { type: 'project', project: c.pid, node: c.node, path: `${AGENT_DIRS.claude.project}/${name}.md` }, label: `${c.pid} on ${c.node}`, notes: [] as string[] };
+    }
+    if (kind === 'agent' && from.type !== 'git') throw bad('from.type: project or git for an agent');
     if (from.type === 'project') {
       const name = String(from.name || ''), machine = String(from.machine || ''), project = String(from.project || '');
       if (!validName(name)) throw bad('from.name: the skill folder name');
@@ -1760,13 +2080,14 @@ export class ArmoryService {
       const allowFile = process.env.LONGHALL_IMPORT_ALLOW_FILE === '1';
       const chk = checkImportUrl(from.url, allowFile);
       if (!chk.ok) throw new HttpError(400, 'BAD_URL', `${chk.refused}: ${chk.detail}`, { refused: chk.refused, detail: chk.detail });
-      const p = { url: String(from.url).trim(), ref: from.ref ? String(from.ref) : null, path: from.path ? String(from.path) : null };
+      const p: any = { url: String(from.url).trim(), ref: from.ref ? String(from.ref) : null, path: from.path ? String(from.path) : null, ...(kind === 'agent' ? { kind: 'agent' } : {}) };
       let r: any;
       if (!sectionRef.node) r = await importFetch(p, { allowFile, tmpRoot: tmpdir() });
       else {
         this.ensureAvailable(sectionRef.node);
         const m = this.hub.machines.get(sectionRef.node);
         if (!(m?.conn.info?.features || []).includes(LIBRARY_IMPORT_FEATURE)) throw new HttpError(501, 'UNSUPPORTED', `${sectionRef.node}: the agent does not import skills from git (it does not announce ${LIBRARY_IMPORT_FEATURE}) - upgrade it`);
+        if (kind === 'agent' && !this.libraryAgentsSupported(sectionRef.node)) throw new HttpError(501, 'UNSUPPORTED', `${sectionRef.node}: the agent does not import agents from git (it does not announce ${LIBRARY_AGENTS_FEATURE}) - upgrade it`);
         r = await this.hub.call({ actor }, sectionRef.node, 'armory.import.fetch', p);
       }
       if (r.ok === false) throw new HttpError(409, 'REFUSED', `${r.refused}: ${r.detail}`, { refused: r.refused, detail: r.detail });
@@ -1777,9 +2098,11 @@ export class ArmoryService {
 
   /** The import preview (and, with confirm, the write): files, limits, licence, collision, provenance. */
   private async importPlan(body: any, actor: string) {
+    const kind = repoKind(body?.kind);
     const section = String(body?.section || '');
     if (!validName(section)) throw bad('section: the library section (armory) to import into');
     const ref = this.ref(section);
+    if (kind === 'agent') return this.importAgentPlan(body, section, ref, actor);
     const read = await this.importRead(body?.from, ref, actor);
     const notes = [...read.notes];
     let files = (read.files || []).map(f => ({ ...f, size: f.size ?? (f.encoding === 'base64' ? Buffer.from(f.content, 'base64').length : Buffer.byteLength(f.content)) }));
@@ -1807,9 +2130,47 @@ export class ArmoryService {
     const description = (await import('../../../agent/src/armory/util.mjs')).frontmatter(md.encoding === 'utf8' ? md.content : '').description || null;
     const source = { ...read.source, hash, at: new Date().toISOString(), by: actor };
     return {
-      section, name, ref, a, files, cur, hash, source, read,
-      preview: { dryRun: true, written: false, section, name, from: read.from, description, files: files.map(f => ({ path: f.path, size: f.size, encoding: f.encoding, ...(f.mode ? { mode: f.mode } : {}) })), count: files.length, bytes, hash,
-        exists: !!cur, same, diff, licence: licenceOf(files), source, refused, notes },
+      kind: 'skill' as 'skill' | 'agent', section, name, ref, a, files, cur: cur as { files: TreeFile[]; hash: string; meta?: any; metaError?: string } | null, hash, source, read,
+      preview: { kind: 'skill', dryRun: true, written: false, section, name, from: read.from, description, files: files.map(f => ({ path: f.path, size: f.size, encoding: f.encoding, ...(f.mode ? { mode: f.mode } : {}) })), count: files.length, bytes, hash,
+        exists: !!cur, same, diff, licence: licenceOf(files), source, refused, notes, errors: [] as string[] },
+    };
+  }
+
+  /**
+   * 0.27.0: the import preview of an agent: exactly AGENT.md (longhall.json from the source is not imported), the name
+   * from `name`, else the frontmatter name, else the file name; an agent that could not be delivered is refused.
+   */
+  private async importAgentPlan(body: any, section: string, ref: ArmoryRef, actor: string) {
+    const read = await this.importRead(body?.from, ref, actor, 'agent');
+    const notes = [...read.notes];
+    let files = (read.files || []).map(f => ({ ...f, size: f.size ?? (f.encoding === 'base64' ? Buffer.from(f.content, 'base64').length : Buffer.byteLength(f.content)) }));
+    if (files.some(f => f.path === AGENT_META_FILE)) { notes.push(`${AGENT_META_FILE}: Longhall's own metadata file - not imported`); files = files.filter(f => f.path !== AGENT_META_FILE); }
+    const refuseWith = (refused: string, detail: string) => new HttpError(409, 'REFUSED', `${refused}: ${detail}`, { refused, detail });
+    const md = files.find(f => f.path === AGENT_FILE);
+    if (!md) throw refuseWith((IMPORT_REFUSALS as any).noAgent || `no ${AGENT_FILE} in the folder`, `the source has no agent file (${AGENT_FILE}, or .claude/agents/<name>.md in a project)`);
+    const other = files.find(f => f.path !== AGENT_FILE);
+    if (other) throw refuseWith(IMPORT_REFUSALS.badPath, `${other.path}: an agent is one file (${AGENT_FILE})`);
+    if (md.size > IMPORT_LIMITS.fileBytes) throw refuseWith(IMPORT_REFUSALS.limits, `${AGENT_FILE} has ${md.size} bytes (at most ${IMPORT_LIMITS.fileBytes})`);
+    const mdText = md.encoding === 'base64' ? Buffer.from(md.content, 'base64').toString('utf8') : md.content;
+    const fmName = (await import('../../../agent/src/armory/util.mjs')).frontmatter(mdText).name?.trim() || null;
+    const name = body?.name ? String(body.name) : fmName || read.name;
+    if (!validName(name)) throw bad('name: the agent name in the library (letters, digits, . _ -)');
+    files = [{ path: AGENT_FILE, content: mdText, encoding: 'utf8', size: Buffer.byteLength(mdText) }];
+    const a = await this.load(section, actor, true);
+    const cur = a.agents?.[name] || null;
+    const errors = agentErrors(name, [{ path: AGENT_FILE, content: mdText }], cur?.meta);
+    const hash = filesHash(files);
+    const diff = cur ? filesDiff(cur.files, files) : null;
+    const same = !!diff && !diff.added.length && !diff.removed.length && !diff.changed.length;
+    const replace = body?.replace === true;
+    const refused = errors.length ? `the agent cannot be delivered as it is: ${errors.join('; ')}`
+      : cur && !same && !replace ? `${section} already has an agent ${name} with another ${AGENT_FILE}: import it under another name, or replace it` : null;
+    const description = (await import('../../../agent/src/armory/util.mjs')).frontmatter(mdText).description || null;
+    const source = { ...read.source, hash, at: new Date().toISOString(), by: actor };
+    return {
+      kind: 'agent' as 'skill' | 'agent', section, name, ref, a, files: files as (TreeFile & { size: number })[], cur: cur as { files: TreeFile[]; hash: string; meta?: any; metaError?: string } | null, hash, source, read,
+      preview: { kind: 'agent', dryRun: true, written: false, section, name, from: read.from, description, files: files.map(f => ({ path: f.path, size: f.size, encoding: f.encoding })), count: 1, bytes: files[0].size, hash,
+        exists: !!cur, same, diff, licence: licenceOf(files), source, refused, notes, errors },
     };
   }
 
@@ -1818,6 +2179,11 @@ export class ArmoryService {
     const meta = pl.cur?.meta && typeof pl.cur.meta === 'object' && !pl.cur.metaError ? { ...pl.cur.meta } : {};
     meta.source = pl.source;
     const mtext = JSON.stringify(meta, null, 2) + '\n';
+    if (pl.kind === 'agent') {
+      const w = await this.addAgent(pl.section, pl.name, text(pl.files[0])!, mtext, { replace: !!pl.cur, message: `Import agent ${pl.name} from ${pl.read.label}`, action: 'library.import', summary: `imported agent ${pl.section}/${pl.name} from ${pl.read.label}${pl.cur ? ' (replacing the library agent)' : ''}` }, actor);
+      this.pendingCache = null;
+      return w;
+    }
     const files: TreeFile[] = [...pl.files, { path: META_FILE, content: mtext, encoding: 'utf8', size: Buffer.byteLength(mtext) }];
     const w = await this.addSkill(pl.section, pl.name, files, { replace: !!pl.cur, message: `Import skill ${pl.name} from ${pl.read.label}`, action: 'library.import', summary: `imported ${pl.section}/${pl.name} from ${pl.read.label} (${pl.files.length} files${pl.cur ? ', replacing the library skill' : ''})` }, actor);
     this.pendingCache = null;
@@ -1829,7 +2195,7 @@ export class ArmoryService {
     return this.serial(async () => {
       const pl = await this.importPlan(body, actor);
       if (body?.confirm !== true) return pl.preview;
-      if (pl.preview.refused) throw new HttpError(409, 'EXISTS', pl.preview.refused);
+      if (pl.preview.refused) throw new HttpError(409, pl.preview.errors.length ? 'BAD_AGENT' : 'EXISTS', pl.preview.refused);
       const w = await this.importWrite(pl, actor);
       return { ...pl.preview, dryRun: false, written: true, paths: w.paths, commit: w.commit, library: await this.library(this.projectsView(), false, actor) };
     });
@@ -1848,20 +2214,27 @@ export class ArmoryService {
       if (body.expectHash !== cur.hash) throw new HttpError(409, 'STALE', 'bindings.json changed since it was read: reload the library and make the change again', { hash: cur.hash, bindings: cur.data.bindings ?? null });
       const project = String(body?.project || ''), machine = String(body?.machine || ''), skill = String(body?.name || '');
       if (!project) throw bad('project: a project id');
-      const pl = await this.importPlan({ from: { type: 'project', project, machine, dir: 'claude', name: skill }, section: body?.section, name: body?.as || skill, replace: body?.replace === true }, actor);
-      const op = { op: 'set', item: { section: pl.section, kind: 'skill', name: pl.name }, target: { type: 'project', project, mode: 'repo' }, machine, on: true, ...(body?.tools !== undefined ? { tools: body.tools } : {}) };
-      // the binding is checked against the library as it will be (the skill may not exist yet)
-      const shadow = (list: LoadedArmory[]) => list.map(x => x.name !== pl.section || x.skills[pl.name] ? x : { ...x, skills: { ...x.skills, [pl.name]: { files: pl.files, hash: pl.hash, description: pl.preview.description } } });
+      // 0.27.0: kind agent connects .claude/agents/<name>.md the same way (an agent binding in mode repo)
+      const kind = repoKind(body?.kind);
+      const pl = await this.importPlan({ kind, from: kind === 'agent' ? { type: 'project', project, machine, name: skill } : { type: 'project', project, machine, dir: 'claude', name: skill }, section: body?.section, name: body?.as || skill, replace: body?.replace === true }, actor);
+      const op = { op: 'set', item: { section: pl.section, kind, name: pl.name }, target: { type: 'project', project, mode: 'repo' }, machine, on: true, ...(body?.tools !== undefined ? { tools: body.tools } : {}) };
+      // the binding is checked against the library as it will be (the item may not exist yet)
+      const shadow = (list: LoadedArmory[]) => list.map(x => {
+        if (x.name !== pl.section) return x;
+        if (kind === 'agent') return x.agents?.[pl.name] ? x : { ...x, agents: { ...(x.agents || {}), [pl.name]: { files: pl.files, hash: pl.hash, description: pl.preview.description, errors: [] } } };
+        return x.skills[pl.name] ? x : { ...x, skills: { ...x.skills, [pl.name]: { files: pl.files, hash: pl.hash, description: pl.preview.description } } };
+      });
       const dry = await this.bindingsOps([op], actor, null, body.expectHash, shadow);
       const binding = { op, result: dry.results[0], record: (dry.data.bindings as Binding[]).find(b => dry.results[0].ids.includes(b.id)) ?? null };
-      const next = 'the repository copy has no .library.json entry yet: Prepare branch (Armory > Library) writes it; until that branch is merged the place shows "not in repo"';
+      const next = kind === 'agent' ? 'the repository copy has no .claude/agents/.library.json entry yet: Prepare branch (Armory > Library) writes it; until that branch is merged the place shows "not in repo"'
+        : 'the repository copy has no .library.json entry yet: Prepare branch (Armory > Library) writes it; until that branch is merged the place shows "not in repo"';
       const preview = { dryRun: true, written: false, import: pl.preview, binding, bindingsHash: cur.hash, refused: pl.preview.refused, next };
       if (body?.confirm !== true) return preview;
-      if (pl.preview.refused) throw new HttpError(409, 'EXISTS', pl.preview.refused);
+      if (pl.preview.refused) throw new HttpError(409, pl.preview.errors.length ? 'BAD_AGENT' : 'EXISTS', pl.preview.refused);
       const w = await this.importWrite(pl, actor);
       let b;
       try { b = await this.bindingsOps([op], actor, `Connect ${pl.section}/${pl.name} to ${project} (mode repo) on ${machine}`); }
-      catch (e: any) { throw new HttpError(409, 'PARTIAL', `the skill was imported into ${pl.section} (${w.paths.join(', ')}), but the binding was not written: ${e.message} - tick ${machine} for the project in WHERE IT GOES`, { imported: { paths: w.paths, commit: w.commit } }); }
+      catch (e: any) { throw new HttpError(409, 'PARTIAL', `the ${kind} was imported into ${pl.section} (${w.paths.join(', ')}), but the binding was not written: ${e.message} - tick ${machine} for the project in WHERE IT GOES`, { imported: { paths: w.paths, commit: w.commit } }); }
       return { ...preview, dryRun: false, written: true, import: { ...pl.preview, dryRun: false, written: true, paths: w.paths, commit: w.commit }, binding: { ...binding, result: b.results[0], record: (b.data.bindings as Binding[]).find(x => b.results[0].ids.includes(x.id)) ?? null }, hash: b.hash, commit: b.commit, library: await this.library(this.projectsView(), false, actor) };
     });
   }
@@ -1887,9 +2260,10 @@ export class ArmoryService {
    * reference lists of the roles it rewrites or removes: null = no list).
    */
   private async refuseBoundRemoval(name: string, path: string, pending?: { records?: Binding[]; roleSkills?: Map<string, unknown[] | null> }) {
-    const m = /^(skills|roles)\/([^/]+)(\/(SKILL\.md|ROLE\.md))?$/.exec(path);
-    if (!m || (m[4] && m[4] !== (m[1] === 'skills' ? 'SKILL.md' : 'ROLE.md'))) return;
-    const kind = m[1] === 'skills' ? 'skill' : 'role';
+    // 0.27.0: agents/<name> and agents/<name>/AGENT.md too
+    const m = /^(skills|roles|agents)\/([^/]+)(\/(SKILL\.md|ROLE\.md|AGENT\.md))?$/.exec(path);
+    if (!m || (m[4] && m[4] !== (m[1] === 'skills' ? 'SKILL.md' : m[1] === 'roles' ? 'ROLE.md' : AGENT_FILE))) return;
+    const kind = m[1] === 'skills' ? 'skill' : m[1] === 'roles' ? 'role' : 'agent';
     let armories: LoadedArmory[], errors: { name: string; error: string }[];
     try { ({ armories, errors } = await this.loadAll('system', true)); } catch { return; }
     const st = this.bindingsState(armories, errors);
@@ -2051,7 +2425,7 @@ export class ArmoryService {
       if (st.source === 'bindings' && !st.errors.length && repoBindings(st.records, node).length) {
         const reg = this.projectsSource ? await this.projectsSource.overview(false) : null;
         libraryRepo = await this.repoRows(armories, st, reg, actor, { node });
-        if (libraryRepo.length) repoNotes.push(REPO_PREVIEW_NOTE, ...libraryRepo.map(x => `project ${x.project}: ${x.name} (mode repo): ${x.state} - ${x.reason}`));
+        if (libraryRepo.length) repoNotes.push(REPO_PREVIEW_NOTE, ...libraryRepo.map(x => `project ${x.project}: ${x.kind === 'agent' ? `agent ${x.name}` : x.name} (mode repo): ${x.state} - ${x.reason}`));
       }
     } catch (e2: any) { repoNotes.push(`library skills kept in repositories could not be read: ${e2.message || e2}`); }
     const e = this.db.enrollment(node);
@@ -2147,7 +2521,11 @@ export class ArmoryService {
     };
     const hashOf = (c: any): string | null => {
       if (c.item.startsWith('dir:')) return desired.dirs.find(d => `dir:${d.rel}` === c.item)?.hash ?? null;
+      // 0.27.0: a library agent in a project checkout or a tool's agents folder: the content written there
+      if (c.kind === 'library-project' && isAgentPlace(c.place)) return (desired.libraryProjects || []).flatMap(e => e.agents || []).find(x => x.section === c.place?.section && x.name === c.place?.name && x.dir === c.place?.dir)?.contentHash ?? null;
       if (c.kind === 'library-project') return (desired.libraryProjects || []).flatMap(e => e.skills).find(x => x.section === c.place?.section && x.name === c.place?.name)?.hash ?? null;
+      const ag = parseAgentItem(c.item);
+      if (ag) return (desired.tools?.[ag.tool]?.agents || []).find(x => x.name === ag.name)?.contentHash ?? null;
       return skillHash(c.item);
     };
     const rows = ch.map((c: any) => `${c.item}\0${c.action}\0${hashOf(c) ?? ''}`).sort();
@@ -2291,6 +2669,30 @@ export class ArmoryService {
         await this.store(ref, actor).write(l.path, l.content);
         note(l.armory, l.path);
       }
+    } else if (parseAgentItem(item)) {
+      // 0.27.0: a library agent changed in a tool's agents folder: Claude Code's file is AGENT.md itself; the Codex and
+      // Antigravity files are renderings with no way back
+      const ag = parseAgentItem(item)!;
+      if (ag.tool !== 'claude') return { ok: false, manual: true, reason: `${toolMeta(ag.tool).label} reads a file Longhall renders from agents/${ag.name}/${AGENT_FILE}: a change there is not taken back into the library automatically - copy it into ${AGENT_FILE} by hand (Armory > Library), or overwrite it with the library` };
+      const armory = d.detail?.armory || st.tools?.[ag.tool]?.agents?.[ag.name]?.armory;
+      const ref = this.ref(armory);
+      if (d.state === 'deleted') {
+        await this.refuseBoundRemoval(ref.name, `agents/${ag.name}`);
+        await this.store(ref, actor).remove(`agents/${ag.name}`);
+        note(ref.name, `agents/${ag.name}`);
+      } else {
+        let current: string | null = typeof d.current === 'string' ? d.current : null;
+        if (current === null) {
+          const nf = await this.hub.call({ actor }, node, 'armory.nodeFiles', { kind: 'agent', tool: ag.tool, name: ag.name });
+          current = typeof nf?.content === 'string' ? nf.content : (nf?.files || []).map((f: TreeFile) => text(f)).find((x: string | null) => typeof x === 'string') ?? null;
+        }
+        if (current === null) return { ok: false, manual: true, reason: `the agent file on ${node} could not be read - overwrite it with the library, or copy the change by hand` };
+        const a = await this.load(ref.name, actor, true);
+        const errs = agentErrors(ag.name, [{ path: AGENT_FILE, content: current }], a.agents?.[ag.name]?.meta);
+        if (errs.length) return { ok: false, manual: true, reason: `the agent file on ${node} cannot be delivered as it is (${errs.join('; ')}) - fix it there or overwrite it with the library` };
+        await this.store(ref, actor).write(`agents/${ag.name}/${AGENT_FILE}`, current, 'utf8');
+        note(ref.name, `agents/${ag.name}/${AGENT_FILE}`);
+      }
     } else if (it.kind === 'skill') {
       const name = it.name!;
       const armory = d.detail?.armory || st.tools?.[it.tool]?.skills?.[name]?.armory || (it.tool === 'claude' ? st.managed?.skills?.[name]?.armory : undefined);
@@ -2376,7 +2778,7 @@ export class ArmoryService {
   /** Content checks of one armory file (writes and proposals): path, JSON, settings fragments, canon MCP, metadata. */
   private async validateFile(name: string, path: string, content: unknown, encoding: 'utf8' | 'base64' = 'utf8', overlay?: ProposalFile[]) {
     if (typeof content !== 'string') throw bad('content: string');
-    if (!writablePath(path)) throw bad(`path ${path} is not a writable armory path (rules/, skills/, settings/, policies/, nodes/, roles/, mcp/, routines/*.md, armory.json, members.json, bindings.json)`);
+    if (!writablePath(path)) throw bad(`path ${path} is not a writable armory path (rules/, skills/, agents/, settings/, policies/, nodes/, roles/, mcp/, routines/*.md, armory.json, members.json, bindings.json)`);
     if (path.endsWith('.json') && encoding === 'utf8') { try { JSON.parse(content); } catch (e: any) { throw bad(`${path}: invalid JSON (${e.message})`, 'BAD_JSON'); } }
     if (path === BINDINGS_FILE) { if (encoding !== 'utf8') throw bad(`${path}: a text file`); await this.validateBindings(name, content, overlay); }
     // 0.25.x: with bindings.json as the source, the skills and roles lists of a personal armory's nodes files are the
@@ -2390,7 +2792,10 @@ export class ArmoryService {
     // canon MCP servers: one server object, never a literal credential; metadata: known tools only
     const mm = /^mcp\/([^/]+?)(\.longhall)?\.json$/.exec(path);
     if (mm && !mm[2]) { const errs = validateCanon(mm[1], JSON.parse(content)); if (errs.length) throw bad(errs.join('; '), 'BAD_MCP'); }
-    if ((mm && mm[2]) || /^skills\/[^/]+\/longhall\.json$/.test(path)) { const errs = metaErrors(JSON.parse(content)); if (errs.length) throw bad(`${path}: ${errs.join('; ')}`, 'BAD_META'); }
+    // 0.27.0: an agent folder holds only AGENT.md and longhall.json
+    const am = /^agents\/([^/]+)\/(.+)$/.exec(path);
+    if (am && am[2] !== AGENT_FILE && am[2] !== AGENT_META_FILE) throw bad(`${path}: an agent holds only ${AGENT_FILE} and ${AGENT_META_FILE}`, 'BAD_AGENT');
+    if ((mm && mm[2]) || /^(skills|agents)\/[^/]+\/longhall\.json$/.test(path)) { const errs = metaErrors(JSON.parse(content)); if (errs.length) throw bad(`${path}: ${errs.join('; ')}`, 'BAD_META'); }
     // 0.16.29: roles of a personal armory - only ROLE.md, longhall.json and skills/; settings never above the dispatcher
     const rm = /^roles\/([^/]+)\/(.+)$/.exec(path);
     if (rm && (await this.load(name).then(x => x.kind, () => 'personal')) === 'personal') {
@@ -2456,11 +2861,40 @@ export class ArmoryService {
       files.push({ path, content: remove ? null : String(f.content), encoding, baseHash: cur ? sha256(cur.content) : null });
     }
     if (!files.length) throw bad('nothing to propose: every file is already exactly like that in the armory', 'NO_CHANGE');
+    // 0.27.2: "replaces #62" as data - only the proposer's own open proposals of the same armory, checked before writing
+    const supersedes: number[] = Array.isArray(body?.supersedes) ? [...new Set<number>(body.supersedes.map(Number))] : [];
+    for (const old of supersedes) {
+      const o = Number.isInteger(old) ? this.db.proposal(old) : null;
+      if (!o) throw bad(`supersedes: no proposal #${old}`);
+      if (o.armory !== armory) throw bad(`supersedes: #${old} is a proposal of the armory ${o.armory}, not ${armory}`);
+      if (o.actor !== actor) throw bad(`supersedes: #${old} was proposed by someone else - only your own proposals can be replaced`);
+      if (o.status !== 'open') throw bad(`supersedes: #${old} is ${o.status} already`, 'STATE');
+    }
     const id = this.db.addProposal({ actor, source, armory, title, reason, files });
-    this.history(actor, 'proposal.open', { armory, summary: `proposal #${id}: ${title} (${files.length} file${files.length === 1 ? '' : 's'}${source ? `, from ${source}` : ''})`, data: { id, paths: files.map(f => f.path) } });
+    this.history(actor, 'proposal.open', { armory, summary: `proposal #${id}: ${title} (${files.length} file${files.length === 1 ? '' : 's'}${source ? `, from ${source}` : ''})${supersedes.length ? ` - replaces ${supersedes.map(x => `#${x}`).join(', ')}` : ''}`, data: { id, paths: files.map(f => f.path), supersedes: supersedes.length ? supersedes : undefined } });
+    for (const old of supersedes) if (this.db.decideProposal(old, 'superseded', actor, `replaced by #${id}`, { by: id })) this.hub.emit('event', { type: 'proposal', id: old, status: 'superseded' });
     this.hub.emit('event', { type: 'proposal', id, status: 'open' });
     this.notify({ kind: 'proposal', key: `proposal:${id}`, title: `Armory proposal #${id}: ${title}`, body: `${source || actor} proposes a change of ${files.map(f => f.path).join(', ')} in ${armory}`, url: `#/armory/proposals/${id}` });
-    return { ok: true, id, status: 'open', files: files.map(f => ({ path: f.path, action: f.content === null ? 'remove' : f.baseHash ? 'change' : 'add' })) };
+    return { ok: true, id, status: 'open', superseded: supersedes, files: files.map(f => ({ path: f.path, action: f.content === null ? 'remove' : f.baseHash ? 'change' : 'add' })) };
+  }
+
+  /**
+   * 0.27.2 (owner, 8.12.2026: Approve all accepted #63, then the hand-forced older #62 undid it): other proposals of
+   * the same armory that touch the files of `p`. `newer` - later proposals still open or accepted (a newer proposal of
+   * the same file usually replaces this one); `changedBy(path, curHash)` - the accepted proposal whose content is in
+   * the armory now, accepted after `p` was made: accepting `p` would undo it.
+   */
+  private proposalRelations(p: any) {
+    const paths = new Set<string>(p.files.map((f: any) => f.path));
+    const others = this.db.proposals({ limit: 500 }).filter(o => o.id !== p.id && o.armory === p.armory && o.files.some((f: any) => paths.has(f.path)));
+    const brief = (o: any) => ({ id: o.id, title: o.title, status: o.status, at: o.at, decidedAt: o.decidedAt, paths: o.files.map((f: any) => f.path).filter((x: string) => paths.has(x)) });
+    const newer = others.filter(o => o.id > p.id && (o.status === 'open' || o.status === 'accepted')).map(brief);
+    const changedBy = (path: string, curHash: string | null) => {
+      const o = others.find(o => o.status === 'accepted' && o.decidedAt && o.decidedAt > p.at
+        && o.files.some((f: any) => f.path === path && (f.content === null ? curHash === null : sha256(f.content) === curHash)));
+      return o ? brief(o) : null;
+    };
+    return { newer, changedBy };
   }
 
   proposals(filter: { status?: string; limit?: number } = {}) {
@@ -2474,14 +2908,16 @@ export class ArmoryService {
     let store: ArmoryStore | null = null;
     try { store = this.store(this.ref(p.armory), actor); } catch { store = null; }
     const files = [];
+    const rel = this.proposalRelations(p);
     for (const f of p.files) {
       const cur = store ? await store.read(f.path).catch(() => null) : null;
       const curHash = cur ? sha256(cur.content) : null;
       const text = (x: TreeFile | null) => (x && x.encoding === 'utf8' ? x.content : x ? `(binary, ${x.size} bytes)` : '');
       const next = f.content === null ? '' : f.encoding === 'utf8' ? f.content : `(binary, ${Buffer.byteLength(f.content, 'base64')} bytes)`;
-      files.push({ path: f.path, action: f.content === null ? 'remove' : f.baseHash ? 'change' : 'add', conflict: p.status === 'open' && curHash !== f.baseHash, diff: unifiedDiff(text(cur), next, `${p.armory}:${f.path} (now)`, `proposal #${id}`), content: f.encoding === 'utf8' ? f.content : null });
+      const conflict = p.status === 'open' && !!store && curHash !== f.baseHash;
+      files.push({ path: f.path, action: f.content === null ? 'remove' : f.baseHash ? 'change' : 'add', conflict, changedBy: conflict ? rel.changedBy(f.path, curHash) : null, diff: unifiedDiff(text(cur), next, `${p.armory}:${f.path} (now)`, `proposal #${id}`), content: f.encoding === 'utf8' ? f.content : null });
     }
-    return { ...p, files, available: !!store };
+    return { ...p, files, newer: p.status === 'open' ? rel.newer : [], available: !!store };
   }
 
   async acceptProposal(id: number, body: any, actor: string) {
@@ -2491,8 +2927,23 @@ export class ArmoryService {
     const ref = this.ref(p.armory);
     const store = this.store(ref, actor);
     const conflicts: string[] = [];
-    for (const f of p.files) { const cur = await store.read(f.path); if ((cur ? sha256(cur.content) : null) !== f.baseHash) conflicts.push(f.path); }
-    if (conflicts.length && body?.force !== true) throw new HttpError(409, 'CONFLICT', `changed in the armory since the proposal: ${conflicts.join(', ')} - review the diff and accept with force to overwrite`);
+    const rel = this.proposalRelations(p);
+    const undoes: { path: string; id: number; title: string; decidedAt: string }[] = [];
+    for (const f of p.files) {
+      const cur = await store.read(f.path);
+      const curHash = cur ? sha256(cur.content) : null;
+      if (curHash === f.baseHash) continue;
+      conflicts.push(f.path);
+      const by = rel.changedBy(f.path, curHash);
+      if (by) undoes.push({ path: f.path, id: by.id, title: by.title, decidedAt: by.decidedAt });
+    }
+    if (conflicts.length && body?.force !== true) {
+      // 0.27.2: say which accepted proposal would be undone - an older proposal of the same file is usually replaced by it
+      const ids = [...new Set(undoes.map(u => u.id))];
+      throw new HttpError(409, 'CONFLICT', ids.length
+        ? `${undoes.map(u => u.path).join(', ')} ${undoes.length === 1 ? 'was' : 'were'} changed by proposal ${ids.map(x => `#${x}`).join(', ')}, accepted after #${id} was made - accepting #${id} would undo it; if ${ids.map(x => `#${x}`).join(', ')} replaces it, close #${id} as replaced`
+        : `changed in the armory since the proposal: ${conflicts.join(', ')} - review the diff and accept with force to overwrite`, { conflicts, changedBy: undoes });
+    }
     for (const f of p.files) if (f.content !== null) await this.validateFile(p.armory, f.path, f.content, f.encoding, p.files);
     // 0.23.0: removals are refused like a direct removal (bindings, role references), seen with the rest of the proposal applied
     if (p.files.some((f: any) => f.content === null)) {
@@ -2506,10 +2957,32 @@ export class ArmoryService {
     if (p.files.some((f: any) => f.path === BINDINGS_FILE && f.content !== null)) for (const x of (await this.applyMirror(p.armory, actor)).paths) if (!paths.includes(x)) paths.push(x);
     const commit = await this.autoCommit(ref, paths, `Proposal #${id}: ${p.title}`, actor);
     const note = body?.note == null ? null : String(body.note).trim().slice(0, 2000) || null;
-    if (!this.db.decideProposal(id, 'accepted', actor, note, { paths, commit, forced: conflicts.length ? conflicts : undefined })) throw new HttpError(409, 'STATE', `proposal #${id} was decided meanwhile`);
-    this.history(actor, 'proposal.accept', { armory: p.armory, summary: `accepted proposal #${id}: ${p.title} (${paths.join(', ')})${conflicts.length ? ` - overwrote changes in ${conflicts.join(', ')}` : ''}`, data: { id, paths, commit } });
+    const undid = [...new Set(undoes.map(u => u.id))];
+    if (!this.db.decideProposal(id, 'accepted', actor, note, { paths, commit, forced: conflicts.length ? conflicts : undefined, undid: undid.length ? undid : undefined })) throw new HttpError(409, 'STATE', `proposal #${id} was decided meanwhile`);
+    this.history(actor, 'proposal.accept', { armory: p.armory, summary: `accepted proposal #${id}: ${p.title} (${paths.join(', ')})${conflicts.length ? ` - overwrote changes in ${conflicts.join(', ')}` : ''}${undid.length ? ` (undid proposal ${undid.map(x => `#${x}`).join(', ')})` : ''}`, data: { id, paths, commit, undid: undid.length ? undid : undefined } });
     this.hub.emit('event', { type: 'proposal', id, status: 'accepted' });
     return { ok: true, id, status: 'accepted', paths, commit, overwritten: conflicts };
+  }
+
+  /** 0.27.2: close an open proposal as replaced by a newer proposal of the same armory and files (nothing written). */
+  async supersedeProposal(id: number, body: any, actor: string) {
+    const p = this.db.proposal(id);
+    if (!p) throw new HttpError(404, 'NOT_FOUND', `no proposal #${id}`);
+    if (p.status !== 'open') throw new HttpError(409, 'STATE', `proposal #${id} is ${p.status}`);
+    const byId = Number(body?.by);
+    const by = Number.isInteger(byId) ? this.db.proposal(byId) : null;
+    if (!by || by.id === id) throw bad('by: the id of the newer proposal that replaces this one');
+    if (by.armory !== p.armory) throw bad(`by: #${by.id} is a proposal of the armory ${by.armory}, not ${p.armory}`);
+    if (by.id < id) throw bad(`by: #${by.id} is older than #${id}`);
+    if (by.status !== 'open' && by.status !== 'accepted') throw bad(`by: #${by.id} is ${by.status}`, 'STATE');
+    const theirs = new Set<string>(by.files.map((f: any) => f.path));
+    const missing = p.files.map((f: any) => f.path).filter((x: string) => !theirs.has(x));
+    if (missing.length) throw bad(`by: #${by.id} does not change ${missing.join(', ')} - it does not replace all of #${id}`, 'PARTIAL');
+    const note = `replaced by #${by.id}${body?.note ? ` - ${String(body.note).trim().slice(0, 1900)}` : ''}`;
+    if (!this.db.decideProposal(id, 'superseded', actor, note, { by: by.id })) throw new HttpError(409, 'STATE', `proposal #${id} was decided meanwhile`);
+    this.history(actor, 'proposal.supersede', { armory: p.armory, summary: `closed proposal #${id}: ${p.title} - replaced by #${by.id}`, data: { id, by: by.id } });
+    this.hub.emit('event', { type: 'proposal', id, status: 'superseded' });
+    return { ok: true, id, status: 'superseded', by: by.id };
   }
 
   async rejectProposal(id: number, body: any, actor: string) {

@@ -4,13 +4,17 @@
 // web/test/library.test.ts. The editing models (ops, pending, previews, editor) live in ./libedit.ts.
 
 export type BindingTarget = { type: 'all' } | { type: 'directories'; globs: string[] } | { type: 'project'; project: string; mode?: 'link' | 'repo' };
-export interface Binding { id: string; item: { section: string; kind: 'skill' | 'role'; name: string }; target: BindingTarget; machines: string[]; tools: string[] }
+/** 0.27.0: agents (custom subagents) are the third library item kind next to skills and roles. */
+export type ItemKind = 'skill' | 'role' | 'agent';
+export interface Binding { id: string; item: { section: string; kind: ItemKind; name: string }; target: BindingTarget; machines: string[]; tools: string[] }
 export interface Copy {
   project: string; projectId: string; node: string; dir: 'claude' | 'agents'; state: 'same' | 'differs' | 'link'; git: string | null;
   /** 0.23.3 (C1): tracked in git in that checkout; the folder is a symbolic link */
   tracked?: boolean; link?: boolean;
 }
 export interface LibSkill { name: string; description: string | null; hash: string; files: number; bindings: string[]; copies: Copy[]; source?: Record<string, any> | null }
+/** 0.27.0: a library agent (agents/<name>/AGENT.md): the fields of a skill entry plus `errors` (non-empty = not deliverable). */
+export interface LibAgent extends LibSkill { errors: string[] }
 export interface RoleSkillRef {
   ref: string | null; name: string; kind: 'library' | 'repo' | 'copy'; section?: string; project?: string; exists: boolean | null; hash?: string | null; note?: string;
   status: 'missing' | 'in-project' | 'with-role' | 'loaded-once' | 'conflict'; alreadyOn: string[]; conflictOn: string[];
@@ -26,7 +30,9 @@ export interface LibRole {
   /** 0.23.3 (C1): the project the role belongs to (panel grouping only; null = a global role) */
   project?: string | null; projectName?: string | null;
 }
-export interface Section { id: string; title: string; kind: 'private' | 'team'; node: string | null; path: string; errors: string[]; skills: LibSkill[]; roles: LibRole[] }
+export interface Section { id: string; title: string; kind: 'private' | 'team'; node: string | null; path: string; errors: string[]; skills: LibSkill[]; roles: LibRole[];
+  /** 0.27.0: absent from an older hub */
+  agents?: LibAgent[] }
 export interface ProjectSkill { name: string; description: string | null; copies: { node: string; dir: 'claude' | 'agents'; hash: string; git: string | null; link: string | null }[] }
 export interface InProject { id: string; name: string; skills: ProjectSkill[] }
 export interface Difference { node: string; place: string; name: string; kind: string }
@@ -47,7 +53,7 @@ export interface LibraryData {
   cachedAt?: string | null;
 }
 export interface ProjectPlace {
-  binding: string; project: string; projectName: string | null; mode: 'link' | 'repo'; section: string; kind: 'skill' | 'role'; name: string; tools: string[]; node: string;
+  binding: string; project: string; projectName: string | null; mode: 'link' | 'repo'; section: string; kind: ItemKind; name: string; tools: string[]; node: string;
   state: string; reason: string | null;
   /** extra notes of the place (e.g. a hand-made folder of the same name next to a "loaded once" place) */
   notes?: string[]; note?: string | null;
@@ -69,7 +75,9 @@ export function splitSections(sections: Section[]): { private: Section[]; shared
   return { private: sections.filter(s => s.kind === 'private'), shared: sections.filter(s => s.kind !== 'private') };
 }
 
-export const sectionCount = (s: Section) => s.skills.length + s.roles.length;
+/** The agents of a section ([] from a hub before 0.27.0). */
+export const agentsOf = (s: Pick<Section, 'agents'>): LibAgent[] => s.agents || [];
+export const sectionCount = (s: Section) => s.skills.length + s.roles.length + agentsOf(s).length;
 
 /** Search over name and description, case-insensitive; an empty needle keeps everything. */
 export function matches(x: { name: string; description?: string | null; title?: string | null }, needle: string): boolean {
@@ -82,7 +90,7 @@ export const bindingsOf = (lib: LibraryData, ids: string[]) => lib.bindings.filt
 
 /** Display name of a project target: the registry name when the library knows it, else the last part of the id. */
 export function projectName(lib: LibraryData, id: string): string {
-  const known = lib.projectPlaces?.find(p => p.project === id && p.projectName)?.projectName || lib.inProjects.find(p => p.id === id)?.name || lib.sections.flatMap(s => s.skills.flatMap(k => k.copies)).find(c => c.projectId === id)?.project
+  const known = lib.projectPlaces?.find(p => p.project === id && p.projectName)?.projectName || lib.inProjects.find(p => p.id === id)?.name || lib.sections.flatMap(s => [...s.skills, ...agentsOf(s)].flatMap(k => k.copies)).find(c => c.projectId === id)?.project
     || lib.sections.flatMap(s => s.roles).find(r => r.project === id && r.projectName)?.projectName;
   return known || id.split('/').filter(Boolean).pop() || id;
 }
@@ -124,13 +132,22 @@ export function rolesUsingSkill(lib: LibraryData, section: string, name: string)
 
 /** The second line of a skill row: where it goes ("both machines · app · 1 role"), or "not delivered". */
 export function skillPlaceSummary(lib: LibraryData, section: string, s: LibSkill): string {
+  return placeSummary(lib, s, rolesUsingSkill(lib, section, s.name).length);
+}
+
+/** The second line of an agent row: where it goes, like a skill (agents are not part of roles); "cannot be delivered" first when it has errors. */
+export function agentPlaceSummary(lib: LibraryData, a: LibAgent): string {
+  const out = placeSummary(lib, a, 0);
+  return a.errors?.length ? `cannot be delivered · ${out}` : out;
+}
+
+function placeSummary(lib: LibraryData, s: LibSkill, roles: number): string {
   const bs = bindingsOf(lib, s.bindings);
   const nodes = lib.nodes.map(n => n.name);
   const parts: string[] = [];
   const global = [...new Set(bs.filter(b => b.target.type === 'all').flatMap(b => b.machines))];
   if (global.length) parts.push(machinesText(sortLike(global, nodes), nodes));
   for (const b of bs) if (b.target.type !== 'all') { const l = targetLabel(lib, b.target); if (!parts.includes(l)) parts.push(l); }
-  const roles = rolesUsingSkill(lib, section, s.name).length;
   if (roles) parts.push(plural(roles, 'role'));
   const out = parts.length ? parts.join(' · ') : 'not delivered';
   const copies = new Set(s.copies.map(c => c.project)).size;
@@ -150,12 +167,12 @@ function sortLike(xs: string[], order: string[]) {
 }
 
 /** Status chip of an item: known only when the panel has the pending list; null = no chip. Keys as `pending.keys[].key`. */
-export function itemStatus(pending: Set<string> | null, section: string, kind: 'skill' | 'role', name: string): 'waiting' | 'up-to-date' | null {
+export function itemStatus(pending: Set<string> | null, section: string, kind: ItemKind, name: string): 'waiting' | 'up-to-date' | null {
   if (!pending) return null;
   return pending.has(itemKey(section, kind, name)) ? 'waiting' : 'up-to-date';
 }
-/** The library row key of GET /api/armory/library/pending (`libraryKey`): "skill:<section>/<name>", "role:<section>/<name>". */
-export const itemKey = (section: string, kind: 'skill' | 'role', name: string) => `${kind}:${section}/${name}`;
+/** The library row key of GET /api/armory/library/pending (`libraryKey`): "skill:<section>/<name>", "role:<section>/<name>", "agent:<section>/<name>". */
+export const itemKey = (section: string, kind: ItemKind, name: string) => `${kind}:${section}/${name}`;
 
 // ---------- WHERE IT GOES ----------
 
@@ -431,7 +448,7 @@ export function ageText(cachedAt: string | null | undefined, now: number = Date.
 
 /** A binding id as the hub writes it in notes and refusals ("b_1a2b3c4d"). */
 export const BINDING_ID_RE = /\bb_\w+\b/g;
-const NOTE_HEAD_RE = /^bindings\.json: (b_\w+) \((skill|role) ([^/\s]+)\/(\S+) -> (.+?)\): ([\s\S]*)$/;
+const NOTE_HEAD_RE = /^bindings\.json: (b_\w+) \((skill|role|agent) ([^/\s]+)\/(\S+) -> (.+?)\): ([\s\S]*)$/;
 
 /** A binding in words: "skill release-notes -> all projects on alpha" (null when the library does not know the id). */
 export function bindingText(lib: Pick<LibraryData, 'bindings' | 'projectPlaces' | 'inProjects' | 'sections'>, id: string): string | null {
@@ -623,4 +640,45 @@ const stateWord = (s: string) => s === 'absent' ? 'not there' : machineStateText
 export function snapshotText(s: Snapshot): string {
   const un = s.unavailable.length ? `, unavailable: ${s.unavailable.map(u => `${u.node} (${machineStateText(u.state)})`).join(', ')}` : '';
   return `${s.readable} of ${plural(s.places, 'place')} read${un}`;
+}
+
+// ---------- agents (0.27.0) ----------
+
+/** One agent file in a project checkout (GET /api/armory/library/project-agents): `section` = the library section it is connected to. */
+export interface ProjectAgentEntry { machine: string; project: string; projectName?: string | null; checkout: string; name: string; description: string | null; path: string; hash: string; section?: string | null }
+/** A project agent as the Library shows it: one row per project and name, with the machines that hold it. */
+export interface ProjectAgent { project: string; name: string; description: string | null; copies: { machine: string; checkout: string; path: string; hash: string }[]; section: string | null }
+export interface AgentProject { id: string; name: string; agents: ProjectAgent[] }
+
+/** The project agents grouped by project (sorted by project name) and by name; `section` = the first connected section any copy reports. */
+export function projectAgentGroups(lib: Pick<LibraryData, 'projectPlaces' | 'inProjects' | 'sections'>, entries: ProjectAgentEntry[]): AgentProject[] {
+  const byProject = new Map<string, Map<string, ProjectAgent>>();
+  const names = new Map<string, string>();
+  for (const e of entries || []) {
+    if (!e?.project || !e.name) continue;
+    if (e.projectName && !names.has(e.project)) names.set(e.project, e.projectName);
+    if (!byProject.has(e.project)) byProject.set(e.project, new Map());
+    const m = byProject.get(e.project)!;
+    let a = m.get(e.name);
+    if (!a) m.set(e.name, a = { project: e.project, name: e.name, description: e.description ?? null, copies: [], section: null });
+    if (!a.description && e.description) a.description = e.description;
+    if (!a.section && e.section) a.section = e.section;
+    a.copies.push({ machine: e.machine, checkout: e.checkout, path: e.path, hash: e.hash });
+  }
+  return [...byProject.entries()].map(([id, m]) => ({ id, name: names.get(id) || projectName(lib as LibraryData, id), agents: [...m.values()].sort((a, b) => a.name.localeCompare(b.name)) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** The second line of a project agent row: "in repo · <machines>", or the section it is connected to. */
+export function projectAgentSummary(a: ProjectAgent): string {
+  const machines = [...new Set(a.copies.map(c => c.machine))].join(', ');
+  return a.section ? `in library (${a.section}) · ${machines}` : `in repo · ${machines}`;
+}
+
+/** "In project folders" of the left column: projects with skills (in their order), then projects with agents only; count = skills + agents. */
+export function navProjects(inProjects: Pick<InProject, 'id' | 'name' | 'skills'>[], agentProjects: AgentProject[] | null): { id: string; name: string; count: number }[] {
+  const agents = new Map((agentProjects || []).map(p => [p.id, p]));
+  const out = inProjects.map(p => ({ id: p.id, name: p.name, count: p.skills.length + (agents.get(p.id)?.agents.length || 0) }));
+  for (const p of agentProjects || []) if (!out.some(x => x.id === p.id) && p.agents.length) out.push({ id: p.id, name: p.name, count: p.agents.length });
+  return out;
 }

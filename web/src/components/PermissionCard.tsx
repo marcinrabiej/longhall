@@ -13,7 +13,7 @@ import { DictInput } from './DictInput';
 import { QuestionFields, formAttach } from './QuestionFields';
 import { markAnswered } from '../dialogAnswered';
 import * as S from './toolSchemas';
-import { pickedNote, denyMessage, respondUi } from '../denyNote';
+import { pickedNote, denyMessage, respondUi, CLOSE_FORM_MSG, NOT_ANSWERED } from '../denyNote';
 import { loadDraft, saveDraft, clearDraft } from '../cardDraft';
 import { useKeepScroll } from '../keepScroll';
 import { ANSWER_ON_MODEL_HELP, answerBody, answerLabel, answerPhase, answerResult } from '../libc2';
@@ -174,8 +174,14 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
     setAnswers(a);
   };
   const askChoices = ask ? ask.questions.map((q, i) => { const sel = [...(answers[i] || [])]; if (other[i]?.trim()) sel.push(other[i].trim()); return sel.join(', '); }) : [];
-  const askReady = ask ? askChoices.every(c => c.length > 0) : false;
   const selCount = answers.reduce((n, a) => n + (a?.length || 0), 0) + other.filter(o => o?.trim()).length;
+  // 0.27.9 (owner, 9.12.2026: "Send reply" sent his words as a denial and sat next to "Send answer"): one way to answer.
+  // Text in a question's own field is an answer; the form goes as soon as anything is answered - a question left open
+  // goes as "(not answered)". Enter on an option still waits for every question (a stray Enter must not send half).
+  const askComplete = ask ? askChoices.every(c => c.length > 0) : false;
+  const askReady = selCount > 0;
+  const unanswered = ask ? askChoices.map((c, i) => (c ? 0 : i + 1)).filter(Boolean) : [];
+  const askToSend = askChoices.map(c => c || NOT_ANSWERED);
   useEffect(() => { onSelCount?.(selCount); }, [selCount]); // eslint-disable-line react-hooks/exhaustive-deps
   // 0.23.4 (C2): with a model picked in the status line the answers go with `model`: the agent interrupts the turn,
   // switches the model and sends the answers as a message; the steps come back in the answer
@@ -189,7 +195,7 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
     setPhase(answerPhase(0));
     const timer = setInterval(() => setPhase(answerPhase(Date.now() - t0)), 300);
     try {
-      const r: any = await api(`/api/machines/${encodeURIComponent(machine)}/permissions/${encodeURIComponent(req.id)}/respond`, { body: answerBody(askChoices, respondUi(via, selCount, other), model) });
+      const r: any = await api(`/api/machines/${encodeURIComponent(machine)}/permissions/${encodeURIComponent(req.id)}/respond`, { body: answerBody(askToSend, respondUi(via, selCount, other), model) });
       sent.current = true;
       clearDraft(machine, req.id);
       markAnswered(machine, req.sessionId);
@@ -216,7 +222,7 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
   const sendAnswer = (via: 'button' | 'enter' = 'button') => {
     if (!askReady || busy) return;
     if (onModel) { void respondOnModel(onModel, via); return; }
-    void respond('allow', { answers: askChoices, ui: respondUi(via, selCount, other) });
+    void respond('allow', { answers: askToSend, ui: respondUi(via, selCount, other) });
   };
   // 0.16.19: a Deny never drops what was picked in a question card - the picked answers and the "Other" text go to
   // Claude in the denial message; Enter in an empty reason field sends nothing (a stray click on Deny followed by Enter
@@ -238,13 +244,13 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
   // the "Other answer" field (Shift+Enter: a new line there); Enter in the session's input box or anywhere else never
   // reaches it. With nothing picked or typed it sends nothing; on an option it then picks that option.
   const onCardKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!isAsk || denyOpen || e.key !== 'Enter' || e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (!isAsk || e.key !== 'Enter' || e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
     const t = e.target as HTMLElement;
     const inOther = t.matches('[data-other-answer]');
     const onOpt = t.matches('.opt, .opt-hit');
     if (!(inOther || onOpt || t === e.currentTarget)) return; // header controls, links: their own Enter
     if (inOther && e.shiftKey) return;
-    if (!askReady) { if (!onOpt) e.preventDefault(); return; }
+    if (inOther ? !askReady : !askComplete) { if (!onOpt) e.preventDefault(); return; }
     e.preventDefault();
     sendAnswer('enter');
   };
@@ -260,12 +266,7 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
           onOther={(qi, v) => { setOther(o => { const n = [...o]; n[qi] = v; return n; }); if (!ask.questions[qi].multiSelect && v) setAnswers(a => { const n = [...a]; n[qi] = []; return n; }); }} /> : isPlan ? <div className="plan"><Markdown text={String(req.toolInput?.plan || '')} /></div>
           : <div className="tool-body" style={{ border: 0, padding: 0 }}><ToolInputView name={tool || ''} input={req.toolInput} /></div>}
       </FormBody>
-      {denyOpen && isAsk && selCount > 0 && (
-        <div className="warn deny-warn" data-testid="deny-warn">
-          <div>You picked {selCount === 1 ? 'an answer' : `${selCount} answers`}. Deny does not send {selCount === 1 ? 'it' : 'them'} as the answer (the session gets {selCount === 1 ? 'it' : 'them'} only as a note).{askReady ? ' To answer, use Send answer.' : ''}</div>
-        </div>
-      )}
-      {denyOpen && (
+      {denyOpen && !isAsk && (
         <FormActions>
           {/* 0.18.12: the reason wraps and grows like "Other answer" (Shift+Enter: a new line); with a reason typed Deny
               is the default button - Enter sends it (a question card needs a reason for Enter) */}
@@ -277,9 +278,13 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
           <button className="btn ghost" onClick={() => setDenyOpen(false)}>Cancel</button>
         </FormActions>
       )}
-      {!denyOpen && (
+      {(!denyOpen || isAsk) && (
         <FormActions>
-          {isAsk ? <FormDecision action="answer" busy={!!busy} disabled={!askReady} onClick={() => sendAnswer('button')} data-testid="ask-send" title="Enter">{phase || answerLabel(onModel)}</FormDecision>
+          {isAsk ? <>
+              <FormDecision action="answer" busy={!!busy} disabled={!askReady} onClick={() => sendAnswer('button')} data-testid="ask-send" title="Enter">{phase || answerLabel(onModel)}</FormDecision>
+              <button className="btn ghost" disabled={!!busy} onClick={() => sendDeny(CLOSE_FORM_MSG, 'button')} data-testid="ask-close" title="Close the form without answering (Claude waits for your next message)"><X size={14} /> Close form</button>
+              {askReady && unanswered.length > 0 && ask && ask.questions.length > 1 && <span className="hint" data-testid="ask-partial">{unanswered.length === 1 ? `Question ${unanswered[0]} is` : `Questions ${unanswered.join(', ')} are`} not answered: {unanswered.length === 1 ? 'it goes' : 'they go'} as "{NOT_ANSWERED}"</span>}
+            </>
             : isPlan ? <>
               <select className="input" style={{ width: 'auto' }} value={planMode} onChange={e => setPlanMode(e.target.value as any)} data-testid="plan-mode" title="Session mode after approving the plan">
                 <option value="default">then: ask before edits (manual)</option>
@@ -292,7 +297,7 @@ function RequestForm({ machine, req, sessionName, onOpen, leadInCard, headExtra,
               <FormDecision action="allow" disabled={!!busy} busy={busy === 'allow'} onClick={() => respond('allow')} />
               <button className="btn ok" disabled={!!busy || !always.possible} title={always.possible ? always.lines.join('\n') : 'no rule to add'} onClick={() => respond('allow_always')}>{busy === 'allow_always' ? <span className="spinner" /> : <ShieldCheck size={14} />} Always allow</button>
             </>}
-          <button className="btn danger" disabled={!!busy} onClick={openDeny} data-testid="perm-deny-open"><X size={14} /> {isPlan ? 'Reject' : 'Deny'}</button>
+          {!isAsk && <button className="btn danger" disabled={!!busy} onClick={openDeny} data-testid="perm-deny-open"><X size={14} /> {isPlan ? 'Reject' : 'Deny'}</button>}
           {onOpen && <button className="btn ghost sm" onClick={onOpen} style={{ marginLeft: 'auto' }}><ExternalLink size={13} /> session</button>}
           {(onModel || aomErr) && <div className="answer-on-model" data-testid="form-answer-on-model" role="status">
             {onModel && <span>{ANSWER_ON_MODEL_HELP}</span>}

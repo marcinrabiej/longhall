@@ -121,11 +121,32 @@ export async function probeClaude(tty: Tty, env: ProbeEnv, machine: string): Pro
   await tty.keys('Enter');
   s = await waitFor(tty, usageShown, 25000, env, 500);
   if (s === null) throw new ProbeError('the /usage screen did not show "Current week"', 'error', await tty.capture().catch(() => ''));
-  s = await waitStable(tty, env);
+  s = await waitSections(tty, env);
   let readings: LimitReading[];
   try { readings = parseClaudeUsage(s, env.now(), env.tz, machine); } catch (e: any) { throw new ProbeError(`parse: ${e.message}`, 'error', s); }
   await exitClaude(tty, env);
   return { status: 'ok', readings, raw: null };
+}
+
+/**
+ * 0.27.3: the `/usage` screen loads its sections one by one: "Current week (Fable)" came about 2 s after
+ * "Current week (all models)" on a second account, and a probe that took the first quiet half second as the end read
+ * only the latter (the Fable limit missing). Waits until the number of "% used" sections has stayed the same for
+ * `quietMs` (at most `maxMs`), then for a stable screen.
+ */
+export async function waitSections(tty: Tty, env: ProbeEnv, quietMs = 3000, maxMs = 12000, intervalMs = 500): Promise<string> {
+  const count = (x: string) => plainLines(x).filter(l => USED.test(l)).length;
+  let s = await tty.capture();
+  let n = count(s);
+  let since = env.now();
+  const end = Math.min(env.now() + maxMs, env.deadline);
+  while (env.now() < end && env.now() - since < quietMs) {
+    await env.sleep(intervalMs);
+    s = await tty.capture();
+    const k = count(s);
+    if (k !== n) { n = k; since = env.now(); }
+  }
+  return waitStable(tty, env);
 }
 
 /** Escape (closes /usage), then `/exit` when the input line is empty and shows exactly "/exit". */

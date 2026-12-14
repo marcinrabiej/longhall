@@ -49,3 +49,8 @@ test('CSV and TSV tables: quotes, doubled quotes, CRLF; a single column is not a
   assert.deepEqual(parseTable('a\tb\n1\t2', true), [['a', 'b'], ['1', '2']]);
   assert.equal(parseTable('just\nlines\n', false), null);
 });
+
+test('0.27.7: films and sound are file links by name too; a version number or a sentence end is not', () => {
+  for (const [raw, want] of [['promo.mp4', 'promo.mp4'], ['out/clip.MOV', 'out/clip.MOV'], ['voice.m4a', 'voice.m4a'], ['film/intro.webm', 'film/intro.webm'], ['~/dev/a/x.mkv', '~/dev/a/x.mkv']] as const) assert.equal(filePathOf(raw), want, raw);
+  for (const raw of ['h264.mp4x', 'video mp4', 'mp4']) assert.equal(filePathOf(raw), null, raw);
+});

@@ -13,7 +13,8 @@ import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 import { toTreeFile, MAX_FILE, MAX_TOTAL } from './fsops.mjs';
 import { MAX_FILES } from './projskills.mjs';
-import { META_FILE, TreeFile, skillFilesHash } from './model.mjs';
+import { META_FILE, TreeFile, skillFilesHash, filesHash } from './model.mjs';
+import { AGENT_FILE } from './agentfmt.mjs';
 import { frontmatter, validName } from './util.mjs';
 
 /** Agent feature flag of armory.import.fetch. */
@@ -31,6 +32,7 @@ export const IMPORT_REFUSALS = {
   noSkill: 'no SKILL.md in the folder',
   limits: 'the skill is larger than the limits',
   outsideLink: 'a symbolic link points outside the repository',
+  noAgent: 'no agent file (a .md file, or a folder with AGENT.md)',
 } as const;
 
 export type ImportRefusal = { ok: false; refused: string; detail: string };
@@ -133,8 +135,14 @@ export interface ImportFetched {
   notes: string[];
 }
 
-/** armory.import.fetch {url, ref?, path?}: one skill folder of a repository, read from a temporary shallow clone. */
-export async function importFetch(p: { url?: unknown; ref?: unknown; path?: unknown }, o: ImportOpts = {}): Promise<ImportFetched | ImportRefusal> {
+/**
+ * armory.import.fetch {url, ref?, path?, kind?}: one skill folder of a repository, read from a temporary shallow clone.
+ * 0.27.0, kind "agent": `path` names one agent file (<name>.md, e.g. .claude/agents/reviewer.md) or a folder holding
+ * AGENT.md; the result has exactly one file, AGENT.md (a symbolic link is refused), hash = the library hash.
+ */
+export async function importFetch(p: { url?: unknown; ref?: unknown; path?: unknown; kind?: unknown }, o: ImportOpts = {}): Promise<ImportFetched | ImportRefusal> {
+  const kind = p.kind === undefined || p.kind === null || p.kind === '' || p.kind === 'skill' ? 'skill' : p.kind === 'agent' ? 'agent' : null;
+  if (!kind) throw new Error('kind: skill | agent');
   const allowFile = o.allowFile === true;
   const chk = checkImportUrl(p.url, allowFile);
   if (!chk.ok) return chk;
@@ -167,6 +175,26 @@ export async function importFetch(p: { url?: unknown; ref?: unknown; path?: unkn
       const tab = e.indexOf('\t');
       const [mode, type, sha, size] = e.slice(0, tab).trim().split(/\s+/);
       entries.set(e.slice(tab + 1), { mode, type, sha, size: Number(size) || 0 });
+    }
+    if (kind === 'agent') {
+      // one file: <path> itself when it is a .md file, else <path>/AGENT.md
+      const whole = path && entries.get(path)?.type === 'blob' ? path : null;
+      if (whole && !whole.endsWith('.md')) return refuse(IMPORT_REFUSALS.noAgent, `${whole} is not a .md file`);
+      const at = whole || (path ? `${path}/${AGENT_FILE}` : AGENT_FILE);
+      const e = entries.get(at);
+      if (!e || e.type !== 'blob') return refuse(IMPORT_REFUSALS.noAgent, `no ${at} in ${ref || 'the default branch'}`);
+      if (e.mode === '120000') return refuse(IMPORT_REFUSALS.noAgent, `${at} is a symbolic link`);
+      if (e.size > IMPORT_LIMITS.fileBytes) return refuse(IMPORT_REFUSALS.limits, `${at} has ${e.size} bytes (at most ${IMPORT_LIMITS.fileBytes} per file)`);
+      const b = await g(['cat-file', 'blob', e.sha]);
+      if (b.timedOut) return tooLong();
+      if (b.code !== 0) return refuse(IMPORT_REFUSALS.clone, `git cat-file: ${firstLine(b.stderr)}`);
+      const f = toTreeFile(AGENT_FILE, b.stdout);
+      if (f.encoding !== 'utf8') return refuse(IMPORT_REFUSALS.noAgent, `${at} is not a text file`);
+      const fm = frontmatter(f.content);
+      const base = whole ? whole.split('/').pop()!.replace(/\.md$/, '') : path ? path.split('/').pop()! : (url.replace(/\/+$/, '').split(/[/:]/).pop() || '').replace(/\.git$/, '');
+      const name = validName(fm.name) ? fm.name : validName(base) ? base : null;
+      const files = [f];
+      return { ok: true, url, ref, path, commit, name, description: fm.description ? fm.description.slice(0, 400) : null, hash: filesHash(files), files, notes: [] };
     }
     const prefix = path ? `${path}/` : '';
     if (path && entries.get(path)?.mode === '120000') return refuse(IMPORT_REFUSALS.badPath, `${path} is a symbolic link, not a folder`);

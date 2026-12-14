@@ -20,7 +20,7 @@ import { routineForService } from './routines.mjs';
 import { MachineService } from './machinesvc.mjs';
 import { Bootstrapper } from './bootstrap.mjs';
 import { createHash } from 'node:crypto';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, gzip } from 'node:zlib';
 import { normalizeCreatedBy } from './orders.mjs';
 import { systemTimeZone, stateDir } from './config.mjs';
 import { ProjectsService } from './projects.mjs';
@@ -41,7 +41,8 @@ import { ReportWatch } from './reportwatch.mjs';
 import { SESSION_LIMIT_KEY, limitErrors } from './sessionlimit.mjs';
 import { Devices, DEVICE_COOKIE, DEVICE_TTL, deviceScope, pairingLinks } from './devices.mjs';
 import { CodexService } from './codexsvc.mjs';
-import { attentionItems, attentionState, AttentionWaiters, TurnWatch, deskHold, panelKind, DESK_HOLD_MAX_MS } from './attention.mjs';
+import { treeVersion } from './tree.mjs';
+import { attentionItems, attentionState, AttentionWaiters, TurnWatch, deskHold, panelKind, DESK_HOLD_LOG_MS } from './attention.mjs';
 import { PhoneAccessService } from './phoneaccess.mjs';
 
 /** Date for notifications: English short weekday, day-month, 24 h clock (synthetic example from 2024: "Sat 09 Nov 11:00"). */
@@ -51,7 +52,7 @@ export function fmtDate(iso: string, tz: string): string {
 }
 
 const COOKIE = 'longhall_sid';
-export const VERSION = '0.26.20';
+export const VERSION = '0.28.8';
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8',
@@ -84,6 +85,40 @@ function send(res: ServerResponse, status: number, body: any, headers: Record<st
   const data = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
   res.writeHead(status, { 'content-type': typeof body === 'string' && !headers['content-type'] ? 'text/plain; charset=utf-8' : 'application/json', 'cache-control': 'no-store', ...headers });
   res.end(data);
+}
+
+/** 0.26.23: a JSON body serialized by the handler itself (the tree's long-poll keeps it cached); sent as application/json. */
+export class JsonText { constructor(readonly text: string) {} }
+
+/** 0.26.23: JSON answers above this many bytes go gzipped to clients that accept it. */
+export const GZIP_MIN_BYTES = 1024;
+/** 0.26.23: level 1 on the zlib thread pool (measured: a 70 kB tree 1.3-1.6 ms, 100 kB history 3.5-7.5 ms when synchronous). */
+const GZIP_LEVEL = 1;
+
+/** Accept-Encoding names gzip (or *) with a non-zero quality. */
+export function acceptsGzip(h: string | string[] | undefined): boolean {
+  for (const part of String(h || '').toLowerCase().split(',')) {
+    const [name, ...params] = part.split(';').map(x => x.trim());
+    if (name !== 'gzip' && name !== '*') continue;
+    const q = params.find(x => x.startsWith('q='));
+    if (!q || Number(q.slice(2)) > 0) return true;
+  }
+  return false;
+}
+
+/** 0.26.23: an API answer - JSON gzipped (async, off the event loop) when the client accepts it and it is not tiny; text and
+ * buffers, HEAD and statuses without a body exactly as `send`. */
+async function sendJson(req: IncomingMessage, res: ServerResponse, status: number, body: any, headers: Record<string, string> = {}) {
+  if (!(body instanceof JsonText) && (typeof body === 'string' || Buffer.isBuffer(body))) return send(res, status, body, headers);
+  const data = Buffer.from(body instanceof JsonText ? body.text : JSON.stringify(body));
+  const small = data.length <= GZIP_MIN_BYTES;
+  if (req.method === 'HEAD' || status === 204 || status === 304 || small || !acceptsGzip(req.headers['accept-encoding'])) {
+    send(res, status, data, { 'content-type': 'application/json', ...(small ? {} : { vary: 'accept-encoding' }), ...headers });
+    return;
+  }
+  const gz = await new Promise<Buffer>((ok, fail) => gzip(data, { level: GZIP_LEVEL }, (e, b) => (e ? fail(e) : ok(b))));
+  if (res.headersSent || res.destroyed) return;
+  send(res, status, gz, { 'content-type': 'application/json', ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding', 'content-length': String(gz.length) });
 }
 
 export function isJsonType(ct: string | undefined): boolean {
@@ -136,15 +171,22 @@ export class LonghallServer {
   /** 0.25.0: phone access through Tailscale serve (phone origin in kv) */
   phone: PhoneAccessService;
   private attentionWaiters = new AttentionWaiters();
+  /** 0.26.23: long-polls of /api/tree: woken by tree events, the serialized tree and its hashes cached between wakes */
+  private treeWaiters = new AttentionWaiters();
+  private treeCache: { at: number; dirty: boolean; json: string; sig: string; full: string; version: string } | null = null;
+  /** 0.26.23: a long-polled tree that changed only in volatile fields is answered after this long (tests shorten it) */
+  treeHoldMs = 10_000;
+  /** 0.26.23: a held tree long-poll re-checks the tree at least this often, in case a change comes without a wake */
+  treeRecheckMs = 2_000;
   /** 0.26.5: capability addresses of web pages rendered in the file preview (pagepreview.mts) */
   readonly pages = new PagePreviews();
   /** 0.26.4: last input in an open web panel (POST /api/desk/active); phones hold alerts while it is recent */
   private deskActiveAt = 0;
   private attentionSeen = new Map<string, number>();
-  /** 0.26.20: which panel reported the last desk input, and the items whose hold ran out (logged once each) */
+  /** 0.26.19: which panel reported the last desk input, and the items whose hold ran out (logged once each) */
   private deskFrom = '';
   private deskOverdueLogged = new Set<string>();
-  /** 0.26.20: each phone's last live-link request; a silence over 3 minutes is logged, and its end */
+  /** 0.26.19: each phone's last live-link request; a silence over 3 minutes is logged, and its end */
   private phoneSeen = new Map<string, { at: number; silent: boolean }>();
   private apkCache: { key: string; sha256: string } | null = null;
   private timers: NodeJS.Timeout[] = [];
@@ -188,6 +230,11 @@ export class LonghallServer {
     this.hub.on('event', ev => this.fanout(ev));
     // 0.25.0: phone long-polls re-check on anything that can change what waits for the user or add a notice
     this.hub.on('event', (ev: any) => { if (['machine', 'permission.request', 'permission.resolved', 'session.state', 'notify'].includes(ev?.type)) this.attentionWaiters.wake(); });
+    this.hub.on('event', (ev: any) => {
+      if (!['machine', 'machine.removed', 'permission.request', 'permission.resolved', 'session.state'].includes(ev?.type)) return;
+      if (this.treeCache) this.treeCache.dirty = true;
+      this.treeWaiters.wake();
+    });
     this.defineRoutes();
   }
 
@@ -414,12 +461,17 @@ export class LonghallServer {
           r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
           // pasted images (0.14.1) are larger than ordinary requests
           const body = await readJson(req, r.path.endsWith('/upload') ? 18 << 20 : undefined);
-          if (who.kind === 'device' && this.principal(req)?.id !== who.id) throw new HttpError(401, 'UNAUTHORIZED', 'Device disconnected or expired.');
+          // 0.26.23: authenticated once per request; a write (it read a body, maybe a large upload) re-checks that the
+          // device was not disconnected meanwhile - a read only, no second authentication and last_used_at write
+          if (who.kind === 'device' && req.method !== 'GET' && !this.devices.stillValid(who.id)) throw new HttpError(401, 'UNAUTHORIZED', 'Device disconnected or expired.');
           if (who.kind === 'device' && deviceScope(req.method!, r.path) === 'respond' && body?.confirm !== true) throw new HttpError(409, 'NEEDS_CONFIRM', 'Confirm this response on your device.');
           const out = await r.h({ req, res, params, query: url.searchParams, body, who });
-          if (!res.headersSent) send(res, 200, out ?? { ok: true });
-          // 0.25.0: the phone's live connection polls every ~50 s; only its failures go to the audit log
-          if ((who.kind === 'service' || who.kind === 'device') && r.path !== '/api/devices/attention') this.auditService(who, req.method!, path, route, 200, Date.now() - t0);
+          if (!res.headersSent) await sendJson(req, res, 200, out ?? { ok: true });
+          // 0.25.0: the phone's live connection polls every ~50 s; only its failures go to the audit log. 0.26.23: the same
+          // for every successful device read, the held list request included (26k of 28k audit rows in 3 days were
+          // phone polls); device writes, refusals and failures, and everything of service tokens are audited as before
+          const quietRead = r.path === '/api/devices/attention' || (who.kind === 'device' && req.method === 'GET');
+          if ((who.kind === 'service' || who.kind === 'device') && !quietRead) this.auditService(who, req.method!, path, route, 200, Date.now() - t0);
           return;
         }
         throw new HttpError(404, 'NOT_FOUND', `no route ${req.method} ${path}`);
@@ -582,13 +634,20 @@ export class LonghallServer {
   }
 
   /** 0.25.0: what the phone's live connection needs: waiting items, notices after the cursor, the served APK version. */
-  /** 0.26.20: one log line per item whose desk hold ran out - the evidence of who kept the desk "active". */
+  /** 0.26.19: one log line per item held long at the desk (0.26.24: logged only, the hold goes on) - who kept the desk "active". */
   private logDeskOverdue(items: { key: string; session: string; title: string }[]) {
     const fresh = items.filter(i => !this.deskOverdueLogged.has(i.key));
     if (!fresh.length) return;
     for (const i of fresh) this.deskOverdueLogged.add(i.key);
     if (this.deskOverdueLogged.size > 500) this.deskOverdueLogged = new Set([...this.deskOverdueLogged].slice(-200));
-    this.log(`attention: ${fresh.map(i => `"${i.session}: ${i.title}"`.slice(0, 80)).join(', ')} waited ${DESK_HOLD_MAX_MS / 1000} s while a panel had input (last from ${this.deskFrom || 'unknown'}, ${Math.round((Date.now() - this.deskActiveAt) / 1000)} s ago) - phones alert now`);
+    this.log(`attention: ${fresh.map(i => `"${i.session}: ${i.title}"`.slice(0, 80)).join(', ')} held ${DESK_HOLD_LOG_MS / 60_000} min while a panel had input (last from ${this.deskFrom || 'unknown'}, ${Math.round((Date.now() - this.deskActiveAt) / 1000)} s ago) - phones stay quiet until the input stops`);
+  }
+
+  /** 0.26.23: the tree serialized with its version; reused while no tree event came and it is younger than treeRecheckMs. */
+  private treeSnapshot(fresh = false) {
+    const c = this.treeCache;
+    if (!fresh && c && !c.dirty && Date.now() - c.at < this.treeRecheckMs) return c;
+    return (this.treeCache = { ...treeVersion(this.hub.tree()), at: Date.now(), dirty: false });
   }
 
   private phoneName(id: string): string { try { return (this.devices.list() as any[]).find(d => d.id === id)?.name || id.slice(0, 8); } catch { return id.slice(0, 8); } }
@@ -598,7 +657,7 @@ export class LonghallServer {
     if (prev?.silent) this.log(`phone link: "${this.phoneName(id)}" polls again after ${Math.round((now - prev.at) / 60e3)} min of silence`);
     this.phoneSeen.set(id, { at: now, silent: false });
   }
-  /** 0.26.20 (owner, 7.12: no alerts, "Connecting…" for good): evidence when a phone's live link stops asking. */
+  /** 0.26.19 (owner, 7.12: no alerts, "Connecting…" for good): evidence when a phone's live link stops asking. */
   private phoneSilenceCheck() {
     const now = Date.now();
     for (const [id, s] of this.phoneSeen) {
@@ -637,7 +696,7 @@ export class LonghallServer {
     });
     this.worker = new WorkerService(this.db, H, () => this.inbox);
     H.worker = this.worker;
-    // 0.26.20: plan limits for sessions (team MCP) and their threshold alerts - one message, sent like limit-resume's
+    // 0.26.18: plan limits for sessions (team MCP) and their threshold alerts - one message, sent like limit-resume's
     this.limitAlerts = new LimitAlerts({
       db: this.db, all: () => this.limits.all() as any,
       sessions: name => { const m = H.machines.get(name); return m ? { online: m.conn.status === 'online', sessions: m.sessions as any[] } : null; },
@@ -712,7 +771,8 @@ export class LonghallServer {
       this.db.audit({ actor: this.actor(who), method: 'phone.access.disable', ok: r.ok, error: r.message || undefined });
       return r;
     });
-    this.on('POST', '/api/devices/:id/revoke', async ({ params, who }) => this.devices.revoke(params.id, this.actor(who)));
+    // 0.26.23: a held list request of that device is answered (401) at once, so the phone drops its data right away
+    this.on('POST', '/api/devices/:id/revoke', async ({ params, who }) => { const r = this.devices.revoke(params.id, this.actor(who)); this.treeWaiters.wake(); return r; });
     this.on('GET', '/api/devices/me', async ({ who }) => {
       if (who.kind !== 'device') throw new HttpError(403, 'FORBIDDEN', 'Pair this browser from Phone in the panel.');
       return { device: this.devices.list().find(d => d.id === who.id) };
@@ -739,7 +799,29 @@ export class LonghallServer {
       if (sid) this.db.deleteWebSession(sid);
       send(res, 200, { ok: true }, { 'set-cookie': `${COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0` });
     });
-    this.on('GET', '/api/tree', async () => ({ machines: H.tree(), at: new Date().toISOString() }));
+    // 0.26.23: `version` = <sig>-<full> (tree.mts treeVersion). With `version` and `wait` (1-25 s) a long-poll for the phone:
+    // a significant change answers at once, a volatile-only one after treeHoldMs (or at the deadline), none with
+    // {unchanged}. Held requests are not audited and do not block the client's other requests.
+    this.on('GET', '/api/tree', async ({ query, res, who }) => {
+      const answer = (t: { json: string; version: string }) => new JsonText(`{"machines":${t.json},"at":${JSON.stringify(new Date().toISOString())},"version":${JSON.stringify(t.version)}}`);
+      if (!query.has('version') && !query.has('wait')) return answer(this.treeSnapshot(true));
+      const v = query.get('version') || '', w = query.get('wait') || '';
+      if (!/^[0-9a-f]{6,40}-[0-9a-f]{6,40}$/.test(v) || !/^\d{1,2}$/.test(w) || Number(w) < 1 || Number(w) > 25) throw new HttpError(400, 'PARAMS', 'version must be <hex>-<hex> and wait 1-25 seconds');
+      const [sig, full] = v.split('-');
+      const t0 = Date.now(), deadline = t0 + Number(w) * 1000, holdUntil = Math.min(deadline, t0 + this.treeHoldMs);
+      const closed = new AbortController();
+      res.on('close', () => closed.abort());
+      for (let first = true; ; first = false) {
+        // a device disconnected while its request is held learns it at the next wake (the panel's Disconnect wakes it),
+        // not when the wait runs out
+        if (!first && who.kind === 'device' && !this.devices.stillValid(who.id)) throw new HttpError(401, 'UNAUTHORIZED', 'Device disconnected or expired.');
+        const t = this.treeSnapshot(first);
+        const now = Date.now();
+        const out = t.sig !== sig || (t.full !== full && now >= holdUntil) ? answer(t) : now >= deadline || closed.signal.aborted ? { unchanged: true, version: t.version, at: new Date(now).toISOString() } : null;
+        if (out) return out;
+        await this.treeWaiters.wait(Math.max(1, Math.min(deadline, t.full !== full ? holdUntil : Infinity, now + this.treeRecheckMs) - now), closed.signal);
+      }
+    });
     this.on('GET', '/api/machines', async () => ({ machines: [...H.machines.values()].map(m => ({ name: m.def.name, type: m.def.type, status: m.conn.status, since: m.conn.since, lastError: m.conn.lastError, info: m.conn.info, source: H.isPanelMachine(m.def.name) ? 'panel' : 'config', removable: H.isPanelMachine(m.def.name), bootstrap: m.def.bootstrap ?? null })) }));
     // adding machines: bootstrap over ssh as a job; the panel polls the step state
     this.on('POST', '/api/machines', async ({ body, who }) => ({ job: this.machines.add(body, this.actor(who)) }));
@@ -823,11 +905,28 @@ export class LonghallServer {
     }, 'admin');
     // 0.23.43: a file the session names, for the panel's preview - panel users only (scope admin: no service tokens,
     // no paired devices). The agent decides what may be read (working folders, no keys - agent/src/files.mts).
-    this.on('GET', '/api/machines/:m/sessions/:sid/file', async ({ params, query, res, who }) => {
+    this.on('GET', '/api/machines/:m/sessions/:sid/file', async ({ params, query, req, res, who }) => {
       const path = query.get('path') || '';
       if (query.get('info') === '1') return call(who, params.m, 'sessions.file', { sessionId: params.sid, path, ...(query.get('prepare') === '1' ? { prepare: true } : {}) });
       // 0.24.2: speaker notes of a presentation
       if (query.get('notes') === '1') return call(who, params.m, 'sessions.file', { sessionId: params.sid, path, notes: true });
+      // 0.27.7: a film or sound file plays in the panel - the player asks for parts (HTTP Range), the agent reads each
+      if (query.get('stream') === '1') {
+        const want = parseRange(String(req.headers.range || ''));
+        if (!want) { res.writeHead(416, { 'content-type': 'text/plain' }); res.end('bad range'); return undefined; }
+        let start = want.start, end = want.end;
+        if (want.suffix !== null) {
+          const i = await call(who, params.m, 'sessions.file', { sessionId: params.sid, path });
+          start = Math.max(0, Number(i.size) - want.suffix); end = null;
+        }
+        let f: any;
+        try { f = await call(who, params.m, 'sessions.file', { sessionId: params.sid, path, range: { start, end } }); }
+        catch (e: any) { if (e instanceof HttpError && e.status === 400 && /outside the file/.test(e.message)) { res.writeHead(416, { 'content-type': 'text/plain' }); res.end('range outside the file'); return undefined; } throw e; }
+        const data = Buffer.from(f.data || '', 'base64');
+        res.writeHead(206, { ...fileHeaders(f, false), 'accept-ranges': 'bytes', 'content-range': `bytes ${f.start}-${f.end}/${f.size}`, 'content-length': String(data.length) });
+        res.end(data);
+        return undefined;
+      }
       const f = await call(who, params.m, 'sessions.file', { sessionId: params.sid, path, content: true });
       res.writeHead(200, fileHeaders(f, query.get('download') === '1'));
       res.end(Buffer.from(f.data || '', 'base64'));
@@ -863,6 +962,12 @@ export class LonghallServer {
         if (method === 'sessions.send') return this.inbox.send(who, { actor: this.actor(who), service: who.kind === 'service' }, params.m, params.sid, body || {}, p => call(who, params.m, method, p));
         return call(who, params.m, method, { ...body, sessionId: params.sid });
       }, 'sessions');
+    // 0.27.4: stop the background shells, tasks and agents of an idle Claude Code session (the user's decision in the
+    // panel's dialog; never a service token or a phone)
+    this.on('POST', '/api/machines/:m/sessions/:sid/stop-background', async ({ params, body, who }) => {
+      if (who.kind !== 'web') throw new HttpError(403, 'FORBIDDEN', 'Stopping background work is available only in the web panel');
+      return call(who, params.m, 'sessions.stopBackground', { sessionId: params.sid, confirm: body?.confirm === true });
+    }, 'admin');
     this.on('POST', '/api/machines/:m/sessions/:sid/limit-resume', async ({ params, body }) => {
       if (typeof body?.enabled !== 'boolean') throw new HttpError(400, 'PARAMS', 'enabled: true or false');
       if (!this.limitResume.setEnabled(params.m, params.sid, body.enabled)) throw new HttpError(409, 'STATE', 'this session is not stopped on a limit');
@@ -1129,7 +1234,7 @@ export class LonghallServer {
     // 0.16.17: the team MCP of sessions Longhall starts (worker tokens: one session each) and the coordinator's links
     this.on('GET', '/api/worker/peers', async ({ who }) => ({ peers: this.worker.peers(who) }), 'worker');
     this.on('POST', '/api/worker/send', async ({ who, body }) => this.worker.send(who, body), 'worker');
-    // 0.26.20: the plan limits of this session's account (its profile, or another one named) and its own usage
+    // 0.26.18: the plan limits of this session's account (its profile, or another one named) and its own usage
     this.on('GET', '/api/worker/limits', async ({ who, query }) => {
       const me = this.worker.self(who);
       const out: any = this.limitAlerts.view(me, { profile: query.get('profile'), machine: query.get('machine') });
@@ -1193,6 +1298,11 @@ export class LonghallServer {
     this.on('POST', '/api/armory/library/bindings', async ({ body, who }) => this.armory.editBindings(body, this.actor(who)), 'admin');
     this.on('POST', '/api/armory/library/skill', async ({ body, who }) => this.armory.editSkill(body, this.actor(who)), 'admin');
     this.on('POST', '/api/armory/library/role-skills', async ({ body, who }) => this.armory.editRoleSkills(body, this.actor(who)), 'admin');
+    // 0.27.0: library agents (agents/<name>/AGENT.md): one agent with its file per tool, its edit (admin), and the
+    // agents in the registered projects' .claude/agents (the source of "Connect to library" and imports)
+    this.on('GET', '/api/armory/library/agent', async ({ query, who }) => this.armory.libraryAgent({ section: query.get('section'), name: query.get('name') }, this.actor(who)));
+    this.on('POST', '/api/armory/library/agent', async ({ body, who }) => this.armory.editAgent(body, this.actor(who)), 'admin');
+    this.on('GET', '/api/armory/library/project-agents', async ({ query, who }) => this.armory.projectAgentsView({ project: query.get('project') }, this.actor(who)));
     // 0.23.3 (contract C1): the project a role belongs to; the diff and the replacement of a hand-made copy of a library
     // skill in a project folder
     this.on('POST', '/api/armory/library/role-project', async ({ body, who }) => this.armory.editRoleProject(body, this.actor(who)), 'admin');
@@ -1274,6 +1384,7 @@ export class LonghallServer {
     this.on('GET', '/api/armory/proposals/:id', async ({ params, who }) => A.proposalDetail(Number(params.id), actor(who)));
     this.on('POST', '/api/armory/proposals/:id/accept', async ({ params, body, who }) => A.acceptProposal(Number(params.id), body, actor(who)));
     this.on('POST', '/api/armory/proposals/:id/reject', async ({ params, body, who }) => A.rejectProposal(Number(params.id), body, actor(who)));
+    this.on('POST', '/api/armory/proposals/:id/supersede', async ({ params, body, who }) => A.supersedeProposal(Number(params.id), body, actor(who)));
     this.on('GET', '/api/armory/approvals', async ({ query, who }) => A.approvals(bool(query, 'refresh'), actor(who)));
     this.on('POST', '/api/armory/approvals/promote', async ({ body, who }) => A.promote(body, actor(who)), 'armory');
     this.on('GET', '/api/teams', async ({ who }) => A.teams(actor(who)));
@@ -1290,8 +1401,20 @@ export class LonghallServer {
  * plain text, SVG and everything else under a sandbox CSP; a PDF keeps no sandbox (browsers refuse their PDF viewer in
  * a sandbox), its scripts do not run in the viewers of Chrome and WebKit.
  */
+/** 0.27.7: a `Range: bytes=` header of the panel's player: a start (and end), or the last N bytes; null = unusable. */
+export function parseRange(h: string): { start: number; end: number | null; suffix: null } | { start: 0; end: null; suffix: number } | null {
+  if (!h) return { start: 0, end: null, suffix: null };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(h.trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  if (!m[1]) return { start: 0, end: null, suffix: Number(m[2]) };
+  const start = Number(m[1]), end = m[2] ? Number(m[2]) : null;
+  if (!Number.isSafeInteger(start) || (end !== null && (!Number.isSafeInteger(end) || end < start))) return null;
+  return { start, end, suffix: null };
+}
+
 export function fileHeaders(f: { name?: string; kind?: string; mediaType?: string }, download: boolean): Record<string, string> {
   const type = f.kind === 'image' && /^image\/(png|jpeg|gif|webp|svg\+xml|avif|bmp|x-icon)$/.test(f.mediaType || '') ? f.mediaType!
+    : (f.kind === 'video' || f.kind === 'audio') && /^(video|audio)\/[\w.+-]+$/.test(f.mediaType || '') ? f.mediaType!
     : f.kind === 'pdf' || f.kind === 'office' ? 'application/pdf' : f.kind === 'text' || f.kind === 'markdown' ? 'text/plain; charset=utf-8' : 'application/octet-stream';
   const name = (f.kind === 'office' ? String(f.name || 'file').replace(/\.[^.]+$/, '') + '.pdf' : String(f.name || 'file')).replace(/[^\w .()+-]/g, '_').slice(0, 120);
   return {

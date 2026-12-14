@@ -29,6 +29,10 @@ export const antigravity: NodeToolAdapter = {
   rulesBackupRel: '.gemini/GEMINI.md',
   skillsDir: ctx => join(home(ctx), 'config', 'skills'),
   skillsBackupRel: '.gemini/config/skills',
+  // 0.27.0: user-level agents go into Longhall's own Antigravity plugin (installAgyPlugin writes only its own files
+  // there and never removes the agents/ folder)
+  agentsDir: ctx => join(home(ctx), 'config', 'plugins', 'longhall', 'agents'),
+  agentsBackupRel: '.gemini/config/plugins/longhall/agents',
   builtinSkills: ctx => skillNames(join(home(ctx), 'antigravity', 'builtin', 'skills')),
   detect(ctx) {
     const app = (ctx.antigravityApps || APPS).find(p => existsSync(p)) || null;

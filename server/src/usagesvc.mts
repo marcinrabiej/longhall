@@ -3,7 +3,8 @@ import { providerCost } from './provider-cost.mjs';
 import type { ServerConfig } from './config.mjs';
 import type { Db } from './db.mjs';
 import { Hub, HttpError } from './hub.mjs';
-import { loadWeights, loadRoutines, priorCalib, sessionUsageSummary, buildUsageReport, windowSummary, Calib } from './usage.mjs';
+import { loadWeights, loadRoutines, priorCalib, sessionUsageSummary, buildUsageReport, windowSummary, profileWindows, Calib, type AccountLimit } from './usage.mjs';
+export { profileWindows, type AccountLimit } from './usage.mjs';
 import { withSeparatePool, weekStartOf } from '../../collector/src/lib/weights.mjs';
 import { buildPeriods, mergePeriodStore, periodsView, type PeriodStore } from './periods.mjs';
 import { cacheState } from './cachestate.mjs';
@@ -103,16 +104,27 @@ export class UsageService {
   }
 
   /**
+   * 0.28.5: the calibration of an account profile's weekly limit (LU per 1% of that account's week), measured by the
+   * usage report from the profile's own records and limit reading (usage.mts profileCalibration); the last measured one
+   * stays in use until a newer one. Null: never measured.
+   */
+  profileCalib(profile: string): Calib | null {
+    return this.db.kvGet<Record<string, Calib>>('profile-calibration')?.[profile] || null;
+  }
+
+  /**
    * 0.24.4: a Claude session of an account profile. Its week and 5-hour window are that account's (from the profile's
    * own limit readings), never the machine owner's: before, a profile session was counted from the owner's reset and
-   * shown as % of the owner's calibrated Max week. The % stays empty - the LU calibration is the owner's account only.
+   * shown as % of the owner's calibrated Max week. 0.28.5: the % is of that account's week, by its own calibration
+   * (profileCalib); empty only while the account has none.
    */
   private async profileSession(machine: string, raw: any, profile: string, actor: string) {
     const win = profileWindows(this.profileLimits(profile));
     // the first read counted from the owner's week: read again from the account's own week, or drop that window
     raw = win.weekStartMs != null ? await this.hub.call({ actor }, machine, 'sessions.usage', { sessionId: raw.sessionId, sinceMs: win.weekStartMs }) : { ...raw, window: null };
-    const cal = this.calib();
-    const noPct = (x: any) => ({ ...x, pctWeekLu: null, pctWeekUsd: null });
+    const pc = this.profileCalib(profile);
+    const cal = pc || this.calib(); // without the profile's calibration the owner's only feeds LU math; its % is dropped
+    const noPct = (x: any) => (pc ? x : { ...x, pctWeekLu: null, pctWeekUsd: null });
     const s = sessionUsageSummary(raw, this.weights, cal);
     let fiveHour: any = null;
     if (win.fiveHour) {
@@ -122,7 +134,7 @@ export class UsageService {
       } catch { /* no 5-hour window */ }
     }
     const out = {
-      ...noPct(s), week: s.week ? noPct(s.week) : null, fiveHour, fiveHourPending: false, profile,
+      ...noPct(s), week: s.week ? noPct(s.week) : null, fiveHour, fiveHourPending: false, profile, calibration: pc,
       weekEnd: win.weekEndMs != null ? new Date(win.weekEndMs).toISOString() : null,
     };
     this.db.saveUsage(machine, raw.sessionId, out);
@@ -241,8 +253,12 @@ export class UsageService {
   private async compute(days: number) {
     const t0 = Date.now();
     const { records, rateLimits, errors, machines } = await this.fetchRaw(days + 7);
-    const rep = buildUsageReport({ records, rateLimits, machines, errors, days, untilMs: Date.now(), tz: this.tz }, this.weights, this.routines);
+    const stored = this.db.kvGet<Record<string, Calib>>('profile-calibration') || {};
+    const rep = buildUsageReport({ records, rateLimits, machines, errors, days, untilMs: Date.now(), tz: this.tz, profileLimits: p => this.profileLimits(p), profileCalib: stored }, this.weights, this.routines);
     if (!Object.keys(errors).length) this.db.kvSet('calibration', rep.calibration.inUse);
+    // 0.28.5: account profiles' calibrations measured now (from complete data) replace the stored ones
+    const measured = rep.profiles.filter(p => p.measured && p.calibration);
+    if (measured.length && !Object.keys(errors).length) this.db.kvSet('profile-calibration', { ...stored, ...Object.fromEntries(measured.map(p => [p.profile, p.calibration])) });
     if (rep.currentWeek && Number.isFinite(rep.currentWeek.resetMs)) this.db.kvSet('week-reset-anchor', rep.currentWeek.resetMs);
     // current 5-hour window (session panel) and closed weeks from complete data into history (the previous week is always whole)
     const fc = rep.fiveHour.current;
@@ -253,22 +269,4 @@ export class UsageService {
     }
     return { ...rep, durationMs: Date.now() - t0, records: records.length };
   }
-}
-
-/** 0.24.4: a reconciled limit as the session usage needs it. */
-export interface AccountLimit { provider: string; limitId: string; resetsAt: string | null }
-
-/**
- * 0.24.4: an account's Claude week and current 5-hour window from its own limit readings: the week runs for 7 days up to
- * the weekly reset, the 5-hour window for 5 hours up to its reset (only while it runs).
- */
-export function profileWindows(limits: AccountLimit[], nowMs = Date.now()): { weekStartMs: number | null; weekEndMs: number | null; fiveHour: { start: number; end: number } | null } {
-  const at = (id: string) => { const l = limits.find(x => x.provider === 'anthropic' && x.limitId === id); const t = l?.resetsAt ? Date.parse(l.resetsAt) : NaN; return Number.isFinite(t) ? t : null; };
-  const week = at('anthropic:week:all');
-  const fh = at('anthropic:5h');
-  return {
-    weekStartMs: week != null && week > nowMs ? week - 7 * 86400e3 : null,
-    weekEndMs: week != null && week > nowMs ? week : null,
-    fiveHour: fh != null && fh > nowMs && fh - 5 * 3600e3 <= nowMs ? { start: fh - 5 * 3600e3, end: fh } : null,
-  };
 }

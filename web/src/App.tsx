@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { Menu } from 'lucide-react';
 import { useStore, startWs, setAuth, dismissToast, setTitle, getState, subscribe, retryNow, noteUnreachable, noteReachable, ago } from './store';
@@ -6,28 +6,48 @@ import type { LinkInfo } from './store';
 import { useRoute, replaceRoute, href } from './router';
 import { Sidebar } from './components/Sidebar';
 import { SessionView } from './components/SessionView';
-import { NewSessionDialog } from './components/NewSessionDialog';
-import { McpPanel } from './components/McpPanel';
-import { UsagePage } from './components/UsagePage';
-import { SettingsPage } from './components/SettingsPage';
-import { WaitingPage } from './components/WaitingPage';
-import { BoardPage } from './components/BoardPage';
-import { OrderPage } from './components/OrderPage';
-import { RoutinesPage } from './components/RoutinesPage';
-import { RoutinePage } from './components/RoutinePage';
-import { NoticesPage } from './components/NoticesPage';
-import { ArmoryPage } from './components/armory/ArmoryPage';
-import { ProjectsPage } from './components/ProjectsPage';
 import { ConfirmHost } from './components/Dialog';
-import { PhonePage } from './components/PhonePage';
 import { Overview } from './components/Overview';
-import { WelcomePage, useOnboarding, loadOnboarding } from './components/WelcomePage';
+import { useOnboarding, loadOnboarding } from './onboardingState';
 import { shouldRedirect } from './onboarding';
-import { findSession } from './util';
 import { findSuccessor } from './fluid';
 import { startProfiles } from './profiles';
 import { installDeskActivity } from './deskActivity';
 import { HallMark } from './components/HallMark';
+import { sessionSlice, type SessionSlice } from './memo';
+
+// 0.26.23: the pages other than a session and the overview load on first use (the App chunk was 900 kB)
+const NewSessionDialog = lazy(() => import('./components/NewSessionDialog').then(m => ({ default: m.NewSessionDialog })));
+const McpPanel = lazy(() => import('./components/McpPanel').then(m => ({ default: m.McpPanel })));
+const UsagePage = lazy(() => import('./components/UsagePage').then(m => ({ default: m.UsagePage })));
+const SettingsPage = lazy(() => import('./components/SettingsPage').then(m => ({ default: m.SettingsPage })));
+const WaitingPage = lazy(() => import('./components/WaitingPage').then(m => ({ default: m.WaitingPage })));
+const BoardPage = lazy(() => import('./components/BoardPage').then(m => ({ default: m.BoardPage })));
+const OrderPage = lazy(() => import('./components/OrderPage').then(m => ({ default: m.OrderPage })));
+const RoutinesPage = lazy(() => import('./components/RoutinesPage').then(m => ({ default: m.RoutinesPage })));
+const RoutinePage = lazy(() => import('./components/RoutinePage').then(m => ({ default: m.RoutinePage })));
+const NoticesPage = lazy(() => import('./components/NoticesPage').then(m => ({ default: m.NoticesPage })));
+const ArmoryPage = lazy(() => import('./components/armory/ArmoryPage').then(m => ({ default: m.ArmoryPage })));
+const ProjectsPage = lazy(() => import('./components/ProjectsPage').then(m => ({ default: m.ProjectsPage })));
+const PhonePage = lazy(() => import('./components/PhonePage').then(m => ({ default: m.PhonePage })));
+const WelcomePage = lazy(() => import('./components/WelcomePage').then(m => ({ default: m.WelcomePage })));
+
+/** Shown while a page's code loads: nothing for the first 300 ms (a local hub answers sooner), then a spinner. */
+function PageLoading() {
+  const [show, setShow] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setShow(true), 300); return () => clearTimeout(t); }, []);
+  return show ? <div className="empty" data-testid="page-loading"><span className="spinner" /></div> : null;
+}
+
+/** 0.26.23: the open session's part of the tree - the same object while hub events touch only other sessions. */
+function useSessionSlice(machine: string | null, sid: string | null): SessionSlice | null {
+  const last = useRef<SessionSlice | null>(null);
+  return useStore(s => {
+    const next = machine && sid ? sessionSlice(s.tree, machine, sid, last.current) : null;
+    if (next) last.current = next;
+    return next;
+  });
+}
 
 // 0.16.32: one command on any machine with Longhall (`longhall login`) instead of a server path that exists on the hub
 // only; the page checks that the address is a Longhall server at all and goes on by itself once a login in another tab
@@ -73,9 +93,10 @@ function Login() {
 
 export function App() {
   const auth = useStore(s => s.auth);
-  const tree = useStore(s => s.tree);
+  // 0.26.23: no subscription to the whole tree (every machine event re-rendered the panel): whether there is a tree, the
+  // open session's slice, the link state; toasts render in their own component
+  const hasTree = useStore(s => s.tree.length > 0);
   const ws = useStore(s => s.ws);
-  const toasts = useStore(s => s.toasts);
   const route = useRoute();
   const [nav, setNav] = useState(false);
   const [newDlg, setNewDlg] = useState<{ machine?: string; dir?: string } | null>(null);
@@ -114,7 +135,7 @@ export function App() {
   // 0.16.14: a /clear (typed in the panel, in the terminal or on the phone) gives the session a new id and the old one
   // leaves the tree - the view follows it to the new conversation instead of "Session not found" and a click in the tree
   const sessKey = route.name === 'session' ? `${route.machine}\u0000${route.sessionId}` : null;
-  const found = route.name === 'session' ? findSession(tree, route.machine, route.sessionId) : null;
+  const found = useSessionSlice(route.name === 'session' ? route.machine : null, route.name === 'session' ? route.sessionId : null);
   // 0.23.32: the session open in a focused, visible window counts as seen (the green dot goes away everywhere)
   const unseenOpen = route.name === 'session' && !!found?.session.unseen;
   useEffect(() => {
@@ -126,33 +147,50 @@ export function App() {
     document.addEventListener('visibilitychange', mark);
     return () => { window.removeEventListener('focus', mark); document.removeEventListener('visibilitychange', mark); };
   }, [unseenOpen, sessKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const lastSeen = useRef<{ key: string; found: NonNullable<typeof found>; at: number } | null>(null);
-  if (found && sessKey) lastSeen.current = { key: sessKey, found, at: Date.now() };
+  // the last view of the open session and when it left the tree (0.26.23: the time it was lost, not of the last render -
+  // the panel no longer re-renders on every tree event)
+  const lastSeen = useRef<{ key: string; found: SessionSlice; lostAt: number | null } | null>(null);
+  if (found && sessKey) lastSeen.current = { key: sessKey, found, lostAt: null };
+  else if (lastSeen.current && lastSeen.current.key === sessKey && lastSeen.current.lostAt === null) lastSeen.current.lostAt = Date.now();
   // when the route got this id: a session just started or followed after a /clear reaches the tree with the next list
   const routeAt = useRef<{ key: string | null; at: number }>({ key: null, at: 0 });
   if (routeAt.current.key !== sessKey) routeAt.current = { key: sessKey, at: Date.now() };
   const [, rerender] = useState(0);
   useEffect(() => { if (!sessKey) return; const t = setTimeout(() => rerender(x => x + 1), 8100); return () => clearTimeout(t); }, [sessKey]);
+  // the kept last view ends 15 s after the session left the tree
+  useEffect(() => { if (!sessKey || found) return; const t = setTimeout(() => rerender(x => x + 1), 15100); return () => clearTimeout(t); }, [sessKey, !!found]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (route.name !== 'session' || found || !tree.length) return;
-    const last = lastSeen.current?.key === sessKey ? lastSeen.current.found.session : null;
-    const next = findSuccessor(tree, route.machine, route.sessionId, last);
-    if (next) replaceRoute(href.session(route.machine, next.sessionId));
-  }, [tree, sessKey, !!found]);
+    if (route.name !== 'session' || found) return;
+    const { machine, sessionId } = route;
+    // follows the tree while the session is missing (the panel does not re-render on tree events any more)
+    const look = () => {
+      const tree = getState().tree;
+      if (!tree.length) return;
+      const last = lastSeen.current?.key === sessKey ? lastSeen.current.found.session : null;
+      const next = findSuccessor(tree, machine, sessionId, last);
+      if (next) replaceRoute(href.session(machine, next.sessionId));
+    };
+    look();
+    return subscribe(look);
+  }, [sessKey, !!found]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openMenu = useCallback(() => setNav(true), []);
+  const onSidebarNew = useCallback((machine?: string, dir?: string) => { setNewDlg({ machine, dir }); setNav(false); }, []);
+  const onNavigate = useCallback(() => setNav(false), []);
 
   if (auth === 'needed') return <Login />;
   if (auth === 'unknown') return <Connecting />;
 
-  const openMenu = () => setNav(true);
   let main: JSX.Element;
   if (route.name === 'session') {
     // the session just left the tree (a /clear: its new id shows up with the next list): the last view stays for a moment
     // instead of a blank "not found" flash
-    const recent = !found && lastSeen.current?.key === sessKey && Date.now() - lastSeen.current.at < 15000 ? lastSeen.current.found : null;
+    const ls = lastSeen.current;
+    const recent = !found && ls?.key === sessKey && ls.lostAt !== null && Date.now() - ls.lostAt < 15000 ? ls.found : null;
     const f = found || recent;
     const arriving = !f && Date.now() - routeAt.current.at < 8000;
-    main = f ? <SessionView key={route.machine + route.sessionId} machine={f.machine} session={f.session} onMenu={openMenu} />
-      : <div className="empty"><button className="btn ghost icon only-mobile" onClick={openMenu}><Menu size={18} /></button>{tree.length && !arriving ? <><h2>Session not found</h2><div>It may have ended long ago, or machine {route.machine} is offline.</div></> : <span className="spinner" />}</div>;
+    main = f ? <SessionView key={route.machine + route.sessionId} machine={f.machine} session={f.session} windows={f.windows} onMenu={openMenu} />
+      : <div className="empty"><button className="btn ghost icon only-mobile" onClick={openMenu}><Menu size={18} /></button>{hasTree && !arriving ? <><h2>Session not found</h2><div>It may have ended long ago, or machine {route.machine} is offline.</div></> : <span className="spinner" />}</div>;
   } else if (route.name === 'usage') main = <UsagePage onMenu={openMenu} />;
   else if (route.name === 'phone') main = <PhonePage onMenu={openMenu} />;
   else if (route.name === 'settings') main = <SettingsPage tab={route.tab} onMenu={openMenu} />;
@@ -171,21 +209,27 @@ export function App() {
   return (
     <div className={`app${nav ? ' nav-open' : ''}`}>
       <div className="scrim" onClick={() => setNav(false)} />
-      <Sidebar route={route} onNew={(machine, dir) => { setNewDlg({ machine, dir }); setNav(false); }} onNavigate={() => setNav(false)} />
+      <Sidebar route={route} onNew={onSidebarNew} onNavigate={onNavigate} />
       <main className="main">
         {/* status notices float over the page (reserved overlay, no layout shift of the conversation below) */}
         {(ws === 'closed' || newBuild) && <div className="top-float">
           {ws === 'closed' && <LinkBanner />}
           {newBuild && <div className="update-banner" data-testid="update-banner">New version of the panel deployed <button className="btn sm primary" onClick={() => location.reload()}>Reload</button></div>}
         </div>}
-        {main}
+        <Suspense fallback={<PageLoading />}>{main}</Suspense>
       </main>
-      {newDlg && <NewSessionDialog machine={newDlg.machine} dir={newDlg.dir} onClose={() => setNewDlg(null)} />}
+      {newDlg && <Suspense fallback={null}><NewSessionDialog machine={newDlg.machine} dir={newDlg.dir} onClose={() => setNewDlg(null)} /></Suspense>}
       <ConfirmHost />
-      <div className="toasts">{toasts.map(t => <div key={t.id} className={`toast ${t.kind}`} onClick={() => dismissToast(t.id)}>{t.text}</div>)}</div>
+      <Toasts />
     </div>
   );
 }
+
+/** 0.26.23: toasts subscribe on their own (a toast re-rendered the whole panel). */
+const Toasts = memo(function Toasts() {
+  const toasts = useStore(s => s.toasts);
+  return <div className="toasts">{toasts.map(t => <div key={t.id} className={`toast ${t.kind}`} onClick={() => dismissToast(t.id)}>{t.text}</div>)}</div>;
+});
 
 /**
  * A tab opened before a deploy keeps running the old bundle (index.html is no-cache, but nobody reloads it). Every

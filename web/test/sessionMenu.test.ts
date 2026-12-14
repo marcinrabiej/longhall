@@ -54,11 +54,13 @@ test('usage tiles: the panel\'s numbers for Claude, Codex and Antigravity', () =
   assert.equal(c['Tokens total'], '503 k');
   assert.equal(c.Output, '2 k');
   assert.equal(c.USD, '$1.23');
-  assert.equal(c['This session · week'], '3.50%');
+  assert.equal(c['This session · week'], '3.5%');
   assert.equal(c['This session · 5 h'], '-');
   assert.equal(c['LU total'], '42 k');
-  // an account profile: LU instead of % (the % calibration is the machine owner's)
-  assert.equal(Object.fromEntries(usageTiles(base, { profile: 'work', tokens: { in: 1, out: 1, cr: 0 }, lu: 1, week: { pctWeekLu: 3.5, lu: 9000 } })!)['This session · week'], '9 k LU');
+  // 0.28.5: an account profile: % of that account's week (its own calibration), LU while it has none
+  const pw = Object.fromEntries(usageTiles(base, { profile: 'work', tokens: { in: 1, out: 1, cr: 0 }, lu: 1, week: { pctWeekLu: 0.53, lu: 9000 }, fiveHour: { pctWeekLu: 0.04, lu: 20 } })!);
+  assert.deepEqual([pw['This session · week'], pw['This session · 5 h']], ['0.5%', '< 0.1%']);
+  assert.equal(Object.fromEntries(usageTiles(base, { profile: 'work', tokens: { in: 1, out: 1, cr: 0 }, lu: 1, week: { pctWeekLu: null, lu: 9000 } })!)['This session · week'], '9 k LU');
   const x = Object.fromEntries(usageTiles({ ...base, tool: 'codex' }, { codex: { total: { total: 12000, output: 3000, cachedInput: 8000 }, cost: { usd: 0.5 }, week: null } })!);
   assert.equal(x['Tokens total'], '12 k');
   assert.equal(x['This session · week'], '-');
@@ -74,4 +76,10 @@ test('0.26.17: an ended Claude session Longhall started offers Resume when the a
   assert.equal(menuActions({ ...ended, adopted: true }, ['resume-ended'], true, true).resume, undefined, 'adopted');
   assert.equal(menuActions({ ...ended, tool: 'codex' }, ['resume-ended'], true, true).resume, undefined, 'Codex');
   assert.equal(menuActions(ended, ['resume-ended'], false, true).resume, undefined, 'no respond scope');
+});
+
+test('fmtPct (0.28.5): one decimal place everywhere, "< 0.1%" below it', async () => {
+  const { fmtPct, fmtWindowShare } = await import('../src/format.ts');
+  assert.deepEqual([fmtPct(0), fmtPct(0.04), fmtPct(0.1), fmtPct(0.532), fmtPct(3.5), fmtPct(94), fmtPct(null), fmtPct(NaN)], ['0.0%', '< 0.1%', '0.1%', '0.5%', '3.5%', '94.0%', '-', '-']);
+  assert.deepEqual([fmtWindowShare(null), fmtWindowShare({ pctWeekLu: 1.25, lu: 5 }), fmtWindowShare({ pctWeekLu: null, lu: 12000 })], ['-', '1.3%', '12 k LU']);
 });

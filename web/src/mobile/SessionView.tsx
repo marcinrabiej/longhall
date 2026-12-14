@@ -1,5 +1,5 @@
 // One session on the phone: header, transcript (auto-scroll, "Load earlier"), waiting cards pinned above the composer.
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ArrowUp, ChevronDown, ChevronUp, ImagePlus, MoreHorizontal, X } from 'lucide-react';
 import { SessionMenu, menuActions } from './SessionMenu';
 import { imagePayload } from '../imagePayload';
@@ -12,7 +12,7 @@ import { sessionRoleName, type NameStyle } from '../naming';
 import { Transcript, UploadLoader } from './Transcript';
 import { LinkedText } from '../components/LinkedText';
 import { AsyncFormCard, WaitCard, type CardEnv } from './WaitCards';
-import { EARLIER_PAGE, HISTORY_PAGE, SENT_GRACE_MS, baseName, extendLatest, historyGap, historyQuery, mergeHistory, rowOf, sendBlock, sendHint, waitGroups, waitingInbox, type InboxRow, type MobileSession } from './present';
+import { AFTER_PAGE, EARLIER_PAGE, HISTORY_PAGE, SENT_GRACE_MS, SHOW_ENTRIES, afterUsable, appendAfter, baseName, extendLatest, historyGap, showFrom, historyQuery, keepIfSame, mergeHistory, rowOf, sendBlock, sendHint, waitGroups, waitingInbox, type InboxRow, type MobileSession } from './present';
 import { StateChip, ToolMark, WorkingRow, type Confirm } from './ui';
 import { getSnap, putSnap } from './sessionCache';
 
@@ -79,34 +79,47 @@ export function SessionView({ x, machine, sessionId, deviceId, tree, nameStyle, 
   activityRef.current = x?.session.lastActivity ?? null;
 
   const read = useCallback(async () => {
-    const r = await api<{ entries: Entry[]; openQuestions?: AsyncQuestion[] }>(sessPath(machine, sessionId, '/history') + historyQuery(HISTORY_PAGE));
-    // 0.26.9: add the newest page to what was read before (a busy turn pushed the user's message out of a replaced
-    // window); after a pause (screen off) older pages close the gap, at most a few, else the view starts anew
+    type Page = { entries: Entry[]; openQuestions?: AsyncQuestion[]; totalLines?: number };
     const key = `${machine}/${sessionId}`;
-    if (shownKey.current !== key) return; // another session opened meanwhile
-    let next = r.entries;
-    const prev = latestRef.current;
-    for (let i = 0, full = next.length >= HISTORY_PAGE; i < 3 && historyGap(prev, next, full); i++) {
-      const older = await api<{ entries: Entry[] }>(sessPath(machine, sessionId, '/history') + historyQuery(EARLIER_PAGE, next[0].line));
-      const add = older.entries.filter(e => e.line < next[0].line);
-      if (!add.length) break;
-      next = [...add, ...next]; full = older.entries.length >= EARLIER_PAGE;
+    let latest: Entry[] | null = null, forms: AsyncQuestion[] = [];
+    // 0.26.23: with a conversation on the screen, ask only for what came after its newest entry (a few hundred bytes
+    // when nothing happened) instead of the whole last page every 5 s. An answer that cannot be trusted (too far
+    // behind after a long pause, a transcript that restarted) falls through to the usual read below
+    const last = latestRef.current.length ? latestRef.current[latestRef.current.length - 1].line : 0;
+    if (last) {
+      const r = await api<Page>(sessPath(machine, sessionId, '/history') + historyQuery(AFTER_PAGE, null, last));
+      if (shownKey.current !== key) return; // another session opened meanwhile
+      if (afterUsable(last, r)) { latest = appendAfter(latestRef.current, r.entries); forms = r.openQuestions ?? []; }
     }
-    if (shownKey.current !== key) return;
-    const latest = extendLatest(latestRef.current, next);
+    if (!latest) {
+      const r = await api<Page>(sessPath(machine, sessionId, '/history') + historyQuery(HISTORY_PAGE));
+      // 0.26.9: add the newest page to what was read before (a busy turn pushed the user's message out of a replaced
+      // window); after a pause (screen off) older pages close the gap, at most a few, else the view starts anew
+      if (shownKey.current !== key) return;
+      let next = r.entries;
+      const prev = latestRef.current;
+      for (let i = 0, full = next.length >= HISTORY_PAGE; i < 3 && historyGap(prev, next, full); i++) {
+        const older = await api<{ entries: Entry[] }>(sessPath(machine, sessionId, '/history') + historyQuery(EARLIER_PAGE, next[0].line));
+        const add = older.entries.filter(e => e.line < next[0].line);
+        if (!add.length) break;
+        next = [...add, ...next]; full = older.entries.length >= EARLIER_PAGE;
+      }
+      if (shownKey.current !== key) return;
+      latest = keepIfSame(latestRef.current, extendLatest(latestRef.current, next), next.length); forms = r.openQuestions ?? [];
+    }
     latestRef.current = latest;
-    setLatest(latest); setForms(r.openQuestions ?? []); setLoaded(true);
-    putSnap(`${machine}/${sessionId}`, { latest, forms: r.openQuestions ?? [], activity: activityRef.current });
+    setLatest(latest); setForms(old => (JSON.stringify(old) === JSON.stringify(forms) ? old : forms)); setLoaded(true);
+    putSnap(`${machine}/${sessionId}`, { latest, forms, activity: activityRef.current });
     // older hubs do not give devices the inbox: nothing waits there then
     const q = await api<{ messages: InboxRow[] }>(sessPath(machine, sessionId, '/inbox')).catch(() => ({ messages: [] as InboxRow[] }));
     const waiting = waitingInbox(q.messages);
-    setInbox(waiting); putSnap(`${machine}/${sessionId}`, { inbox: waiting });
+    setInbox(old => (JSON.stringify(old) === JSON.stringify(waiting) ? old : waiting)); putSnap(`${machine}/${sessionId}`, { inbox: waiting });
   }, [machine, sessionId]);
   useEffect(() => {
     // 0.26.6: a session seen before (or prefetched by the list) shows at once; the read below brings it up to date
     const snap = getSnap(`${machine}/${sessionId}`);
     latestRef.current = snap?.latest ?? []; shownKey.current = `${machine}/${sessionId}`;
-    setLatest(snap?.latest ?? []); setEarlier(snap?.earlier ?? []); setNoMore(snap?.noMore ?? false); setLoaded(!!snap?.latest.length); setForms(snap?.forms ?? []); setInbox(snap?.inbox ?? []); setText(''); setImages(old => { old.forEach(i => URL.revokeObjectURL(i.url)); return []; }); firstPaint.current = true; atBottom.current = true;
+    setLatest(snap?.latest ?? []); setEarlier(snap?.earlier ?? []); setNoMore(snap?.noMore ?? false); setLoaded(!!snap?.latest.length); setForms(snap?.forms ?? []); setInbox(snap?.inbox ?? []); setText(''); setImages(old => { old.forEach(i => URL.revokeObjectURL(i.url)); return []; }); firstPaint.current = true; atBottom.current = true; from.current = null;
     let alive = true;
     const tick = () => { if (document.visibilityState !== 'hidden') read().catch(e => { if (alive) onError(e.message); }); };
     tick(); const t = setInterval(tick, 5000);
@@ -115,8 +128,27 @@ export function SessionView({ x, machine, sessionId, deviceId, tree, nameStyle, 
     return () => { alive = false; clearInterval(t); window.removeEventListener('longhall:resume', tick); };
   }, [read]);
 
-  const entries = mergeHistory(earlier, latest);
+  // 0.26.21: one list for as long as the history is the same. Before, every render made a new one, so the whole
+  // conversation was built and rendered again on each key press, each tap and three times per 5 s poll
+  const entries = useMemo(() => mergeHistory(earlier, latest), [earlier, latest]);
+  // 0.26.23: only the newest SHOW_ENTRIES entries are on the screen; "Load earlier" first shows more of what the phone
+  // already has, then asks the hub. Before, a long turn kept up to 1500 entries mounted and every poll that brought
+  // something laid the whole conversation out again (seconds of work on a phone). The window follows the end only
+  // while the view is at the bottom; scrolled up, what is on the screen stays where it is.
+  const from = useRef<number | null>(null);
+  const [reveal, setReveal] = useState(0);
+  const shown = useMemo(() => {
+    const i = showFrom(entries, from.current, atBottom.current);
+    from.current = i > 0 ? entries[i].line : null;
+    return i > 0 ? entries.slice(i) : entries;
+  }, [entries, reveal]); // eslint-disable-line react-hooks/exhaustive-deps
+  const hidden = entries.length - shown.length;
   const loadEarlier = async () => {
+    if (hidden > 0) {
+      keep.current = (scroller.current?.scrollHeight ?? 0) - (scroller.current?.scrollTop ?? 0); atBottom.current = false;
+      from.current = entries[Math.max(0, hidden - SHOW_ENTRIES)].line; setReveal(n => n + 1);
+      return;
+    }
     const first = entries[0]?.line;
     if (!first) return;
     setLoadingEarlier(true);
@@ -125,7 +157,7 @@ export function SessionView({ x, machine, sessionId, deviceId, tree, nameStyle, 
       const older = r.entries.filter(e => e.line < first);
       const key = `${machine}/${sessionId}`;
       if (older.length < EARLIER_PAGE) { setNoMore(true); putSnap(key, { noMore: true }); }
-      if (older.length) { keep.current = (scroller.current?.scrollHeight ?? 0) - (scroller.current?.scrollTop ?? 0); setEarlier(prev => { const next = [...older, ...prev.filter(e => e.line >= first)]; putSnap(key, { earlier: next }); return next; }); }
+      if (older.length) { keep.current = (scroller.current?.scrollHeight ?? 0) - (scroller.current?.scrollTop ?? 0); atBottom.current = false; from.current = older[0].line; setEarlier(prev => { const next = [...older, ...prev.filter(e => e.line >= first)]; putSnap(key, { earlier: next }); return next; }); }
     } catch (e: any) { onError(e.message); } finally { setLoadingEarlier(false); }
   };
 
@@ -148,10 +180,10 @@ export function SessionView({ x, machine, sessionId, deviceId, tree, nameStyle, 
   // open at the end; follow new entries only when already at the bottom; keep the view still after "Load earlier"
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el || !entries.length) return;
+    if (!el || !shown.length) return;
     if (keep.current !== null) { el.scrollTop = el.scrollHeight - keep.current; keep.current = null; return; }
     if (firstPaint.current || atBottom.current) { el.scrollTop = el.scrollHeight; firstPaint.current = false; }
-  }, [entries, showWorking, inbox.length, pending.length]);
+  }, [shown, showWorking, inbox.length, pending.length]);
   const label = row?.name || 'Session';
   const send = async (m: string, id: string, body: string) => { await api(sessPath(m, id, '/send'), { body: { text: body, confirm: true } }); await read().catch(() => {}); };
   const upload = async (m: string, id: string, blob: Blob, type: string) => (await api<{ path: string }>(sessPath(m, id, '/upload'), { body: await imagePayload(blob, type) })).path;
@@ -247,8 +279,8 @@ export function SessionView({ x, machine, sessionId, deviceId, tree, nameStyle, 
         run: async () => { await api(sessPath(machine, sessionId, '/kill'), { body: { confirm: true } }); onStatus('Session closed.'); onBack(); } }); }} />}
     {banner}
     <div className="m-scroll" ref={scroller} onScroll={e => { const el = e.currentTarget; atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
-      {!noMore && entries.length > 0 && entries[0].line > 1 && <button type="button" className="m-btn m-btn-ghost m-earlier" disabled={loadingEarlier} onClick={loadEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier'}</button>}
-      {!loaded ? <p className="m-empty">Loading the conversation…</p> : !entries.length && !pending.length ? <p className="m-empty">No messages yet.</p> : <UploadLoader.Provider value={loadUpload}><Transcript entries={entries} working={working} idle={s?.state === 'idle' || s?.state === 'ended'} onPending={onPending} pending={pending} /></UploadLoader.Provider>}
+      {(hidden > 0 || (!noMore && entries.length > 0 && entries[0].line > 1)) && <button type="button" className="m-btn m-btn-ghost m-earlier" disabled={loadingEarlier} onClick={loadEarlier}>{loadingEarlier ? 'Loading…' : 'Load earlier'}</button>}
+      {!loaded ? <p className="m-empty">Loading the conversation…</p> : !entries.length && !pending.length ? <p className="m-empty">No messages yet.</p> : <UploadLoader.Provider value={loadUpload}><Transcript entries={shown} working={working} idle={s?.state === 'idle' || s?.state === 'ended'} onPending={onPending} pending={pending} /></UploadLoader.Provider>}
       {loaded && inbox.length > 0 && <div className="m-inbox" data-testid="mobile-inbox">{inbox.map(r => <div key={r.id} className="m-msg-user queued" data-testid="inbox-row">
         <div className="m-bubble"><LinkedText text={r.text} /><div className="m-inbox-meta"><span>{r.status === 'delivering' ? 'Delivering…' : 'Waiting for the session'}</span>
           {r.status === 'queued' && r.actor === `device:${deviceId}` && <button type="button" className="m-link-btn" disabled={busy || !connected} onClick={() => cancelQueued(r.id)}>Withdraw</button>}</div></div>

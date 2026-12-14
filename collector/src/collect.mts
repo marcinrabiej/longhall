@@ -10,6 +10,10 @@
 //   {t:"limit"}   - a synthetic "You've hit your ... limit" message
 //   {t:"stats"}   - scan counters (to verify deduplication and entrypoint values)
 // The collector does not weight or convert anything - the report (report.mjs) does that using weights.json.
+//
+// 0.28.5: records of a session that ran on a Longhall account profile carry `profile: "<id>"` (absent = the machine
+// owner's own login). --profile <id> tags every record of the scanned root (a profile with its own projects directory);
+// --profile-map <file> ({"<sessionId>": "<id>"}) tags the sessions it names (profiles share ~/.claude/projects).
 
 import { createReadStream, promises as fsp, readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
@@ -38,6 +42,7 @@ export interface MsgRecord {
   out: number;            // output_tokens (including thinking)
   think: number;          // output_tokens_details.thinking_tokens (part of out)
   gapSec: number | null;  // seconds since the previous API message in the same file (null = first)
+  profile?: string;       // 0.28.5: account profile of the session (absent = the machine owner's login)
 }
 
 export interface SessionRecord {
@@ -57,6 +62,7 @@ export interface SessionRecord {
   start: string | null;    // first timestamp in the file (whole history, not just the window)
   end: string | null;      // last timestamp in the file
   msgsInWindow: number;
+  profile?: string;
 }
 
 export interface StatsRecord {
@@ -75,10 +81,11 @@ export interface StatsRecord {
   speeds: Record<string, number>;
   parseErrors: number;
   durationMs: number;
+  profile?: string;
 }
 
 /** Claude Code message about hitting a limit (synthetic assistant message, model "<synthetic>"). */
-export interface LimitRecord { t: 'limit'; machine: string; sid: string; ts: string; text: string; }
+export interface LimitRecord { t: 'limit'; machine: string; sid: string; ts: string; text: string; profile?: string; }
 
 export type AnyRecord = MsgRecord | SessionRecord | StatsRecord | LimitRecord;
 
@@ -88,6 +95,10 @@ export interface CollectOptions {
   root?: string;
   sinceMs: number;
   machine: string;
+  /** 0.28.5: every record of this root belongs to this account profile */
+  profile?: string | null;
+  /** 0.28.5: sessionId -> account profile (sessions of profiles in a shared root) */
+  profileMap?: Record<string, string> | null;
 }
 
 // ---------- helpers ----------
@@ -339,7 +350,13 @@ export async function collect(opts: CollectOptions, onRecord?: (r: AnyRecord) =>
   const t0 = Date.now();
   const root = opts.root || join(homedir(), '.claude', 'projects');
   const out: AnyRecord[] = [];
-  const emit = (r: AnyRecord) => { if (onRecord) onRecord(r); else out.push(r); };
+  const map = opts.profileMap || {};
+  const emit0 = (r: AnyRecord) => { if (onRecord) onRecord(r); else out.push(r); };
+  // 0.28.5: tag the records of a profile's session (subagent records carry the parent's sid)
+  const emit = (r: AnyRecord) => {
+    const p = opts.profile || ('sid' in r ? map[r.sid] : undefined);
+    emit0(p ? { ...r, profile: p } : r);
+  };
   const stats: StatsRecord = {
     t: 'stats', machine: opts.machine, since: new Date(opts.sinceMs).toISOString(), files: 0, bytes: 0,
     assistantLinesWithUsage: 0, uniqueMessages: 0, duplicateLines: 0, idsWithDifferingUsage: 0,
@@ -417,6 +434,8 @@ function parseArgs(argv: string[]) {
     since: get('--since') || '7d',
     machine: get('--machine') || hostname(),
     root: get('--root'),
+    profile: get('--profile'),
+    profileMap: get('--profile-map'),
   };
 }
 
@@ -428,13 +447,15 @@ function isMain(): boolean {
 if (isMain() && !process.argv.some(x => /report\.m?js$/.test(x))) {
   const args = parseArgs(process.argv.slice(2));
   if (!args.emit) {
-    process.stderr.write('Usage: node collect.mjs --emit [--since 7d] [--machine name] [--root ~/.claude/projects]\n');
+    process.stderr.write('Usage: node collect.mjs --emit [--since 7d] [--machine name] [--root ~/.claude/projects] [--profile id] [--profile-map file.json]\n');
     process.exit(2);
   }
   const sinceMs = parseSince(args.since);
   let buf: string[] = [];
   const flush = () => { if (buf.length) { process.stdout.write(buf.join('')); buf = []; } };
-  await collect({ sinceMs, machine: args.machine, root: args.root }, r => {
+  let profileMap: Record<string, string> | null = null;
+  if (args.profileMap) { try { const j = JSON.parse(readFileSync(args.profileMap, 'utf8')); if (j && typeof j === 'object') profileMap = j; } catch { /* no map: nothing tagged */ } }
+  await collect({ sinceMs, machine: args.machine, root: args.root, profile: args.profile || null, profileMap }, r => {
     buf.push(JSON.stringify(r) + '\n');
     if (buf.length >= 500) flush();
   });

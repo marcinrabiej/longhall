@@ -13,8 +13,8 @@ import { MsgLine, type Editor } from './editing';
 
 type Flow = { kind: 'prepare'; data: PreparePreview; done: boolean } | { kind: 'accept'; data: AcceptPreview; done: boolean };
 
-export function RepoPlaces({ ed, section, name }: { ed: Editor; section: string; name: string }) {
-  const places = repoPlaces(ed.lib, section, name);
+export function RepoPlaces({ ed, section, name, kind = 'skill' }: { ed: Editor; section: string; name: string; kind?: 'skill' | 'agent' }) {
+  const places = repoPlaces(ed.lib, section, name, kind);
   const [flow, setFlow] = useState<Record<string, Flow | undefined>>({});
   const [copied, setCopied] = useState<string | null>(null);
   if (!places.length) return null;
@@ -26,22 +26,22 @@ export function RepoPlaces({ ed, section, name }: { ed: Editor; section: string;
       <div className="lib-label">IN THE REPOSITORY</div>
       {places.map(p => {
         const f = flow[p.key];
-        const k = `repo:${p.key}`;
+        const k = `repo:${kind === 'agent' ? 'agent:' : ''}${p.key}`;
         const where = `${p.row.projectName || p.row.project.split('/').pop()} on ${p.row.node}`;
         const prepare = async (confirm: boolean) => {
           // the confirm names the branch the preview showed, so that exact branch is created (or the hub refuses)
           const seen = f?.kind === 'prepare' && !f.done ? f.data.branch : null;
-          const call = () => api<PreparePreview>('/api/armory/library/repo/prepare', { body: prepareBody(p.row.project, p.row.node, [name], confirm, seen) });
+          const call = () => api<PreparePreview>('/api/armory/library/repo/prepare', { body: prepareBody(p.row.project, p.row.node, [name], confirm, seen, kind) });
           const r = confirm ? await ed.write(k, call) : await ed.read(k, call);
           if (r) set(p.key, { kind: 'prepare', data: r, done: confirm });
         };
         const accept = async (confirm: boolean) => {
-          const call = () => api<AcceptPreview>('/api/armory/library/repo/accept', { body: acceptBody(p.row.project, p.row.node, section, name, p.acceptFrom, confirm) });
+          const call = () => api<AcceptPreview>('/api/armory/library/repo/accept', { body: acceptBody(p.row.project, p.row.node, section, name, p.acceptFrom, confirm, kind) });
           const r = confirm ? await ed.write(k, call) : await ed.read(k, call);
           if (r) set(p.key, { kind: 'accept', data: r, done: confirm });
         };
         const pm = f?.kind === 'prepare' ? prepareModel(f.data) : null;
-        const am = f?.kind === 'accept' ? acceptModel(f.data) : null;
+        const am = f?.kind === 'accept' ? acceptModel(f.data, kind) : null;
         return <div className="lib-repo" key={p.key} data-testid={`lib-repo-${p.row.node}`}>
           <div className="row lib-repo-head">
             <b>{where}</b>

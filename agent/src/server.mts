@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { LineSplitter, parseMessage, response, errorResponse, notification, RpcError, ERR } from './rpc.mjs';
 import { AgentConfig, loadConfig } from './config.mjs';
 import { stateDir, sockPath, recipesDir, sessionsRegistryDir, installDir, prefixDir, configPath, HOME, projectsRoot, encodeCwd, claudeDir, configDir } from './paths.mjs';
-import { listProcesses, claudeInTree, claudeAncestor, parseClaudeArgs, alive, isClaudeArgs, Proc } from './proc.mjs';
+import { listProcesses, listProcessesAsync, claudeInTree, claudeAncestor, parseClaudeArgs, alive, isClaudeArgs, Proc } from './proc.mjs';
 import * as tm from './tmux.mjs';
 import { readSkillLaunch, saveSkillLaunch, sessionSkills, skillInstructions, skillReads } from './sessionSkills.mjs';
 import { Recipe, validateRecipe, validRoutineMarker, buildCommand, tmuxNameFor, sessionSettings, EFFORTS, PERMISSION_MODES } from './recipe.mjs';
@@ -18,6 +18,7 @@ import { execStep, stepParamsError } from './routinesteps.mjs';
 import { PermissionQueue, PendingRequest, expiredMatches } from './permissions.mjs';
 import { askUserQuestionInput, Decision, PLAN_EXIT_MODES } from './hookout.mjs';
 import { parseScreen, parseInput, ParsedDialog, ScreenState, DIALOG_LABEL, NAV_KEYS, BackgroundTask, bareTask, pasteComplete, turnLead, turnLeadInfo, DIALOG_FOOTER, parseDialog, pickLead, withoutDiffPanel } from './screen.mjs';
+import { stopBackground } from './bgstop.mjs';
 import { StateStore, logEvent, HookState, SessionStateName, PendingSet, PendingChanges, StatuslineContext } from './state.mjs';
 import { readHistory, findTranscript, newestTranscript, tailInfo, TranscriptFollower, readImage, readSentFile, sessionUsage } from './transcript.mjs';
 import { listRoles, resolveRole, findRole, rolePermissions, roleAutoCompactWindow, armoryRolesDir, RoleSources, codexRoleInstructions, rolePreToolHooks, roleSkillContext, RoleSkillContext, RoleSkillTool, bundledRoleFacts, readBundledRoleFile, bundledSkillFiles, readRoleOverlay, writeRoleOverlay } from './roles.mjs';
@@ -27,10 +28,12 @@ import { AGY_PLUGIN, agyGuardCall, agyQuestionInput, agyRuntimeFor, installAgyPl
 import { createWorktree, removeWorktree, worktreeStatus } from './worktree.mjs';
 import * as armory from './armory/agentapi.mjs';
 import { libraryWorktree } from './armory/libproj.mjs';
+import { LIBRARY_AGENTS_FEATURE } from './armory/agentfmt.mjs';
 import { codexImages } from './codex/images.mjs';
 import { readSessionFile, previewFile, type FileRoots } from './files.mjs';
 import { listProfiles, findProfile, ensureProfile, claudeConfigDir, DEFAULT_PROFILE, createProfile, renameProfile, removeProfile, profileDrift, type ProfileTool } from './profiles.mjs';
-import { profileLogins, openLogin, type LoginDeps } from './profileops.mjs';
+import { profileLogins, openLogin, toolLogin, signedInProfiles, notSignedInMessage, type LoginDeps } from './profileops.mjs';
+import { ProfileSessionIndex, profileSessionMap, ownProfileRoots } from './profilesessions.mjs';
 import { readCodexImage } from './codex/rollout.mjs';
 import { CodexAdapter, codexConfig } from './codex/adapter.mjs';
 import { LimitsAgent } from './limits/service.mjs';
@@ -43,7 +46,7 @@ import { PROBE_PREFIX } from './limits/tui.mjs';
 import { CallLog, watchLoop } from './calls.mjs';
 import { ensureClaudePrefs, DEFAULT_CLAUDE_PREFS } from './claudeprefs.mjs';
 
-export const AGENT_VERSION = '0.26.20';
+export const AGENT_VERSION = '0.28.8';
 /**
  * Agent protocol version. 1 = 0.9.x (sessions, permissions, routines, usage); 2 = 0.10.0 adds the armory methods
  * (inventory.get, armory.*); 3 = 0.11.0 adds the Codex tool adapter (codex.* methods, `tools` in sessions.list,
@@ -84,7 +87,10 @@ const READ_ONLY_RPC = new Set(['machine.info', 'claude.auth', 'engines.status', 
   'sessions.subscribe', 'sessions.unsubscribe', 'sessions.dialog', 'sessions.usage', 'sessions.image', 'sessions.file', 'sessions.capture', 'permissions.list',
   'usage.report', 'hook.event', 'rpc.results', 'codex.limits', 'codex.usage', 'limits.readings']);
 const LIST_SHARE_MS = 1000;
-export const FEATURES = ['resume-ended', 'limit-stop', 'agy-steer', 'agy-runtime', 'agy-role', 'inventory', 'armory', 'tools', 'codex', 'antigravity', 'mcp', 'limits', 'agy-sessions', 'projects', 'rename', 'dialog-keys', 'upload', 'clear-draft', 'upload-image', 'takeover', 'routine-sessions', 'routine-steps', 'codex-set', 'set-queue', 'rename-queue', 'codex-control', 'agy-clear', 'codex-log', 'agy-panel-decisions', 'call-results', 'worker-mcp', 'armory-roles', 'projects-registry', 'claude-auth', 'codex-rename', 'session-takeover', 'project-skills', 'project-skills-tools', 'codex-role', 'codex-images', 'engines', 'armory-bindings', 'role-skill-refs', 'library-projects', 'library-repo-copy', 'library-import', 'library-copy-replace', 'answer-on-model', 'project-skills-remove-plan', 'roles-read', 'role-overlay-rw', 'role-replace-prompt', 'coordinator-home', 'session-skills', 'local-projects', 'file-preview', 'profiles', 'office-preview', 'page-assets'];
+/** 0.26.23: how old a shared list (any key, the hub's poll included) may be for calls that only need where a session's
+ * files are (history, usage, images, files, subscribe, capture) - not its live state (resolveRead). */
+const READ_SHARE_MS = 3000;
+export const FEATURES = ['resume-ended', 'limit-stop', 'agy-steer', 'agy-runtime', 'agy-role', 'inventory', 'armory', 'tools', 'codex', 'antigravity', 'mcp', 'limits', 'agy-sessions', 'projects', 'rename', 'dialog-keys', 'upload', 'clear-draft', 'upload-image', 'takeover', 'routine-sessions', 'routine-steps', 'codex-set', 'set-queue', 'rename-queue', 'codex-control', 'agy-clear', 'codex-log', 'agy-panel-decisions', 'call-results', 'worker-mcp', 'armory-roles', 'projects-registry', 'claude-auth', 'codex-rename', 'session-takeover', 'project-skills', 'project-skills-tools', 'codex-role', 'codex-images', 'engines', 'armory-bindings', 'role-skill-refs', 'library-projects', 'library-repo-copy', 'library-import', 'library-copy-replace', 'answer-on-model', 'project-skills-remove-plan', 'roles-read', 'role-overlay-rw', 'role-replace-prompt', 'coordinator-home', 'session-skills', 'local-projects', 'file-preview', 'profiles', 'office-preview', 'page-assets', LIBRARY_AGENTS_FEATURE, 'stop-background', 'media-stream'];
 /** Tools whose sessions the agent can list (sessions.list `tools`). */
 export const TOOLS = ['claude', 'codex', 'antigravity'];
 
@@ -202,6 +208,15 @@ interface Client { sock: Socket; subs: Set<string>; id: number; hook: boolean }
 /** An image file path in a message (the panel appends uploaded images as paths). */
 const IMAGE_PATH = /(^|\s)\/\S+\.(png|jpe?g|gif|webp)(\s|$)/i;
 
+/**
+ * 0.26.22: the first prompt cannot have gone in: a dialog is open, or the text still sits in the input box after the
+ * second Enter. An empty box alone proves nothing (pasteComplete: Claude Code once showed an empty box for a moment),
+ * so a clean screen means "wait for the hook" and never "sent".
+ */
+export function firstPromptStuck(sc: { dialog?: unknown; input: { present: boolean; draft: string | null } } | null | undefined): boolean {
+  return !!sc && (!!sc.dialog || (sc.input.present && !!sc.input.draft));
+}
+
 export class Agent {
   cfg: AgentConfig;
   states = new StateStore();
@@ -269,6 +284,7 @@ export class Agent {
       runtime: (r, worker, phase) => this.agyRuntime(r, worker, phase),
       hasPending: sid => this.queue.list().some((q: any) => q.sessionId === sid),
       endPending: sid => this.queue.cancelForSession(sid, 'session-end'),
+      signedIn: async profile => (await toolLogin(profile, 'antigravity', this.loginDeps())).signedIn,
       tmux: { listPanes: tm.listPanes, hasSession: tm.hasSession, newSession: tm.newSession, sendKeys: tm.sendKeys, sendLiteral: tm.sendLiteral, pasteText: tm.pasteText, captureEsc: tm.captureEsc, killSession: tm.killSession },
     });
   }
@@ -430,7 +446,7 @@ export class Agent {
       case 'worktree.remove': await this.notForTools(p.sessionId, 'worktrees'); return this.worktreeRemove(p);
       case 'sessions.list': return this.listShared(p);
       case 'sessions.get': {
-        const s = await this.resolve(p.sessionId);
+        const s = await this.resolveRead(p.sessionId); // 0.26.23: live state (the hub's write guard): 1 s, any list key
         if (!p.skills) return s;
         const snapshot = readSkillLaunch(stateDir(), s.recipe?.skillLaunch);
         if (!snapshot) return { snapshot: null, evidence: [] };
@@ -439,29 +455,30 @@ export class Agent {
         return { snapshot, evidence: skillReads(snapshot, history?.entries || []), inspected: history?.entries.length || 0 };
       }
       case 'sessions.history': {
-        const s = await this.resolve(p.sessionId);
+        const s = await this.resolveRead(p.sessionId, READ_SHARE_MS);
         if (s.tool === 'codex') return { sessionId: s.sessionId, tool: 'codex', ...this.codex.history(s, p) };
         if (s.tool === 'antigravity') return { sessionId: s.sessionId, tool: 'antigravity', ...this.agy.history(s as AgySession, p) };
         if (!s.transcriptPath) throw new RpcError(ERR.NOT_FOUND, 'no transcript file');
         return { sessionId: s.sessionId, ...readHistory(s.transcriptPath, p) };
       }
       case 'sessions.subscribe': return this.subscribe(c!, p.sessionId, p.fromLine);
-      case 'sessions.unsubscribe': { const s = await this.resolve(p.sessionId); this.unsubscribe(c!, s.sessionId); return { ok: true }; }
+      case 'sessions.unsubscribe': { const s = await this.resolveRead(p.sessionId, READ_SHARE_MS); this.unsubscribe(c!, s.sessionId); return { ok: true }; }
       case 'sessions.send': { const s = await this.resolve(p.sessionId); if (s.tool === 'codex') return this.codex.send(s, p); if (s.tool === 'antigravity') return this.agy.send(s as AgySession, p); return this.sessionsSend(p); }
       case 'sessions.clearDraft': return this.sessionsClearDraft(p);
+      case 'sessions.stopBackground': return this.sessionsStopBackground(p);
       case 'sessions.interrupt': { const s = await this.resolve(p.sessionId); if (s.tool === 'codex') return this.codex.interrupt(s); if (s.tool === 'antigravity') return this.agy.interrupt(s as AgySession); return this.sessionsInterrupt(p); }
       case 'sessions.dialog': {
-        const s = await this.resolve(p.sessionId);
+        const s = await this.resolveRead(p.sessionId);
         if (s.tool === 'codex') return { sessionId: s.sessionId, dialog: null, draft: null, expiredRequest: null, readOnly: !s.writable };
         if (s.tool === 'antigravity') return { sessionId: s.sessionId, dialog: s.dialog ?? null, draft: s.draft ?? null, expiredRequest: null, readOnly: true };
         return this.sessionsDialog(p);
       }
       case 'sessions.agyRespond': { const s = await this.resolve(p.sessionId); return this.agy.respond(s as AgySession, p); }
       case 'sessions.answerDialog': await this.notForTools(p.sessionId, 'answering terminal dialogs (answer Antigravity dialogs in the terminal)'); return this.sessionsAnswerDialog(p);
-      case 'sessions.usage': { const s = await this.resolve(p.sessionId); if (s.tool === 'codex') return this.codex.usage(s, typeof p.sinceMs === 'number' ? p.sinceMs : undefined); if (s.tool === 'antigravity') return this.agy.usage(s as AgySession); if (!s.transcriptPath || !existsSync(s.transcriptPath)) return { sessionId: s.sessionId, main: {}, subagents: {}, messages: 0, subagentFiles: 0, first: null, last: null, bytes: 0, window: null }; return { sessionId: s.sessionId, ...sessionUsage(s.transcriptPath, typeof p.sinceMs === 'number' ? p.sinceMs : undefined) }; }
+      case 'sessions.usage': { const s = await this.resolveRead(p.sessionId, READ_SHARE_MS); if (s.tool === 'codex') return this.codex.usage(s, typeof p.sinceMs === 'number' ? p.sinceMs : undefined); if (s.tool === 'antigravity') return this.agy.usage(s as AgySession); if (!s.transcriptPath || !existsSync(s.transcriptPath)) return { sessionId: s.sessionId, main: {}, subagents: {}, messages: 0, subagentFiles: 0, first: null, last: null, bytes: 0, window: null }; return { sessionId: s.sessionId, ...sessionUsage(s.transcriptPath, typeof p.sinceMs === 'number' ? p.sinceMs : undefined) }; }
       case 'sessions.upload': return this.sessionsUpload(p);
       // 0.23.43: a file the session names, for the panel's preview (read-only, working folders only - files.mts)
-      case 'sessions.file': { const s = await this.resolve(p.sessionId); return previewFile(p.path, this.fileRoots(s), { content: p.content === true, notes: p.notes === true, prepare: p.prepare === true, asset: p.asset === true }); }
+      case 'sessions.file': { const s = await this.resolveRead(p.sessionId, READ_SHARE_MS); return previewFile(p.path, this.fileRoots(s), { content: p.content === true, notes: p.notes === true, prepare: p.prepare === true, asset: p.asset === true, ...(p.range && typeof p.range === 'object' ? { range: { start: p.range.start, end: p.range.end } } : {}) }); }
       case 'sessions.reveal': {
         const s = await this.resolve(p.sessionId);
         if (platform() !== 'darwin') throw new RpcError(ERR.STATE, 'opening files works on a Mac only');
@@ -470,7 +487,7 @@ export class Agent {
         return { ok: true, path: f.path, mode: p.mode === 'open' ? 'open' : 'reveal' };
       }
       case 'sessions.image': {
-        const s = await this.resolve(p.sessionId);
+        const s = await this.resolveRead(p.sessionId, READ_SHARE_MS);
         if (p.upload !== undefined) return readUpload(p.upload);
         if (!s.transcriptPath) throw new RpcError(ERR.NOT_FOUND, 'no transcript file');
         let img;
@@ -482,11 +499,14 @@ export class Agent {
         if (!img) throw new RpcError(ERR.NOT_FOUND, 'no image');
         return img;
       }
-      case 'sessions.capture': { const s = await this.resolve(p.sessionId); if (s.tool === 'codex') return { sessionId: s.sessionId, screen: this.codex.logText(s, p.lines ?? 200), kind: 'codex-log' }; if (!s.tmux) throw new RpcError(ERR.STATE, 'session is not in tmux'); return { sessionId: s.sessionId, screen: withoutDiffPanel(await tm.capture(s.tmux.pane, p.lines ?? 50)) }; }
+      case 'sessions.capture': { const s = await this.resolveRead(p.sessionId, READ_SHARE_MS); if (s.tool === 'codex') return { sessionId: s.sessionId, screen: this.codex.logText(s, p.lines ?? 200), kind: 'codex-log' }; if (!s.tmux) throw new RpcError(ERR.STATE, 'session is not in tmux'); return { sessionId: s.sessionId, screen: withoutDiffPanel(await tm.capture(s.tmux.pane, p.lines ?? 50)) }; }
       case 'sessions.create':
         if (p?.recipe) p.recipe = this.coordinatorRecipe(p.recipe);
-        if (p?.recipe?.tool === 'codex') return this.codex.create({ recipe: p.recipe, prompt: p.prompt, actor: p.actor });
-        if (p?.recipe?.tool === 'antigravity') return this.agy.create({ recipe: p.recipe, prompt: p.prompt, trust: p.trust, actor: p.actor, workerMcp: p.workerMcp });
+        if (p?.recipe?.tool === 'codex') { await this.requireSignedIn('codex', p.recipe.profile); return this.codex.create({ recipe: p.recipe, prompt: p.prompt, actor: p.actor }); }
+        if (p?.recipe?.tool === 'antigravity') {
+          try { return await this.agy.create({ recipe: p.recipe, prompt: p.prompt, trust: p.trust, actor: p.actor, workerMcp: p.workerMcp }); }
+          catch (e: any) { if (e instanceof RpcError && e.data?.notSignedIn) throw await this.notSignedIn('antigravity', e.data.profile); throw e; }
+        }
         return this.sessionsCreate(p);
       // 0.15.2: Codex threads Longhall started take model / effort / approval policy / sandbox for their next turn
       case 'sessions.set': { const s = await this.resolve(p.sessionId); if (s.tool === 'codex') return this.codex.set(s, p); if (p.role !== undefined && p.role !== null && p.role !== '') throw new RpcError(ERR.PARAMS, 'role: set live only for Codex threads - a Claude Code session gets a role from its recipe (create)'); await this.notForTools(p.sessionId, 'live model / effort / mode changes (Antigravity: restart with changes)', ['antigravity']); return this.sessionsSet(p); }
@@ -519,6 +539,7 @@ export class Agent {
       case 'armory.mcp.extract': case 'armory.mcp.adopt': case 'armory.skill.remove':
       case 'armory.projectSkills.list': case 'armory.projectSkills.read': case 'armory.projectSkills.write': case 'armory.projectSkills.remove': case 'armory.projectSkills.commit': case 'armory.projectSkills.link':
       case 'armory.libraryRepo.status': case 'armory.libraryRepo.read': case 'armory.libraryRepo.prepare': case 'armory.import.fetch': case 'armory.libraryCopy.replace':
+      case 'armory.projectAgents.list': case 'armory.projectAgents.read':
         return armory.call(this.armoryCtx(), method, p);
       case 'hook.event': if (c) c.hook = true; return this.onHookEvent(c, p);
       case 'hook.statusline': if (c) c.hook = true; this.onStatusline(p); return null;
@@ -575,7 +596,26 @@ export class Agent {
   // ---------- recipes ----------
 
   recipePath(id: string) { return join(recipesDir(), `${id}.json`); }
-  loadRecipe(id: string): Recipe | null { try { return JSON.parse(readFileSync(this.recipePath(id), 'utf8')); } catch { return null; } }
+  /** 0.26.23: parsed recipes by file identity (inode, size, mtime): a list read and parsed every recipe file twice
+   * (allRecipes, then build) - 700 files, 100-300 ms of a blocked event loop per list. A rewritten file (saveRecipe
+   * renames a new one in place) or a removed one is noticed at the next read; the cached object is never handed out. */
+  private recipeCache = new Map<string, { ino: number; size: number; mtimeMs: number; r: Recipe }>();
+  /** 0.28.7: sessions seen on an account profile (usage records of those sessions are tagged with the profile) */
+  private profileSessions = new ProfileSessionIndex(join(stateDir(), 'profile-sessions.json'));
+  private cachedRecipe(id: string): Recipe | null {
+    const path = this.recipePath(id);
+    let st;
+    try { st = statSync(path); } catch { this.recipeCache.delete(id); return null; }
+    const c = this.recipeCache.get(id);
+    if (c && c.ino === st.ino && c.size === st.size && c.mtimeMs === st.mtimeMs) return c.r;
+    let r: Recipe;
+    try { r = JSON.parse(readFileSync(path, 'utf8')); } catch { this.recipeCache.delete(id); return null; }
+    if (!r || typeof r !== 'object') { this.recipeCache.delete(id); return r ?? null; }
+    this.recipeCache.set(id, { ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, r });
+    return r;
+  }
+  /** A recipe the caller may change (and save): a copy of the cached one. */
+  loadRecipe(id: string): Recipe | null { const r = this.cachedRecipe(id); return r && typeof r === 'object' ? structuredClone(r) : r; }
   saveRecipe(r: Recipe) {
     mkdirSync(recipesDir(), { recursive: true });
     r.updatedAt = new Date().toISOString();
@@ -602,7 +642,9 @@ export class Agent {
 
   allRecipes(): Recipe[] {
     const out: Recipe[] = [];
-    try { for (const f of readdirSync(recipesDir())) if (f.endsWith('.json')) { const r = this.loadRecipe(f.slice(0, -5)); if (r) out.push(r); } } catch {}
+    const seen = new Set<string>();
+    try { for (const f of readdirSync(recipesDir())) if (f.endsWith('.json')) { const id = f.slice(0, -5); seen.add(id); const r = this.loadRecipe(id); if (r) out.push(r); } } catch {}
+    for (const id of this.recipeCache.keys()) if (!seen.has(id)) this.recipeCache.delete(id); // 0.26.23: removed files
     return out;
   }
 
@@ -628,6 +670,26 @@ export class Agent {
     return { claudePath: onPath(this.cfg.claudePath, existsSync) || this.cfg.claudePath, codexBin: this.codex.binary().path, codexHome: this.codex.home, agyBin: agyBinary(this.cfg.limits?.agyPath) };
   }
 
+  /**
+   * 0.28.1: a Codex thread on a profile whose Codex is not signed in would start and then fail on its first turn:
+   * `codex login status` (about 0.1 s) is checked first and create refused. Unknown (no answer) lets create go on.
+   */
+  private async requireSignedIn(tool: 'codex', profile: unknown) {
+    const id = typeof profile === 'string' && profile ? profile : DEFAULT_PROFILE;
+    if (!findProfile(id)) return; // the adapter refuses an unknown profile with its own message
+    let l;
+    try { l = await toolLogin(id, tool, this.loginDeps()); } catch { return; }
+    if (l.installed && l.signedIn === false) throw await this.notSignedIn(tool, id);
+  }
+
+  /** 0.28.1: the "account not signed in" refusal with the accounts on which the tool works. */
+  private async notSignedIn(tool: 'codex' | 'antigravity', profile: string | null | undefined): Promise<RpcError> {
+    const id = profile || DEFAULT_PROFILE;
+    const ok = (await signedInProfiles(tool, this.loginDeps()).catch(() => [])).filter(x => x.id !== id);
+    this.log(`sessions.create: ${tool} is not signed in on profile ${id} - refused (signed in on: ${ok.map(x => x.id).join(', ') || 'none'})`);
+    return new RpcError(ERR.STATE, notSignedInMessage(tool, id, this.cfg.name, ok), { notSignedIn: true, tool, profile: id, signedInProfiles: ok.map(x => x.id) });
+  }
+
   /** 0.24.0: checks the profile of a new or restarted recipe and prepares its folders (links, MCP list). */
   private profileFor(r: { profile?: string | null }) {
     if (!r.profile || r.profile === DEFAULT_PROFILE) { r.profile = null; return; }
@@ -640,7 +702,7 @@ export class Agent {
     // tools: older servers send none (Claude Code only) or ["claude", "codex"]; 0.14.0 adds "antigravity"
     const tools = Array.isArray(p.tools) ? p.tools : null;
     const want = (t: string) => (tools ? tools.includes(t) : t === 'claude');
-    const procs = listProcesses();
+    const procs = await listProcessesAsync(); // 0.26.23: ps without blocking the event loop
     const panes = await tm.listPanes();
     let out: SessionInfo[] = want('claude') || !tools?.some(t => TOOLS.includes(t)) ? await this.listClaudeSessions(p, { procs, panes }) : [];
     if (want('codex')) { try { out = [...out, ...this.codex.list({ all: p.all })]; } catch (e: any) { this.log(`codex: list failed: ${e.message}`); } }
@@ -681,8 +743,8 @@ export class Agent {
     /** registry status per session, for stale permission requests (0.16.16) */
     const regSeen = new Map<string, { status: string | null; at: number }>();
 
-    const build = (sessionId: string, pid: number | null, reg: any | null, proc: Proc | undefined): SessionInfo => {
-      const recipe = this.loadRecipe(sessionId);
+    const build = (sessionId: string, pid: number | null, reg: any | null, proc: Proc | undefined, own?: Recipe): SessionInfo => {
+      const recipe = own || this.loadRecipe(sessionId); // 0.26.23: an ended session's recipe from allRecipes, not read again
       const hs = this.states.get(sessionId);
       const args = proc ? parseClaudeArgs(proc.args) : null;
       let pane = pid ? pidToPane.get(pid) : undefined;
@@ -779,7 +841,7 @@ export class Agent {
       if (r.supersededBy && !p.all) continue;
       const age = Date.now() - Date.parse(r.updatedAt || r.createdAt || '1970');
       if (!p.all && age > 24 * 3600e3) continue;
-      const info = build(r.sessionId, null, null, undefined);
+      const info = build(r.sessionId, null, null, undefined, r);
       info.state = 'ended';
       if (r.tmux?.session) {
         const pane = panes.find(x => x.session === r.tmux!.session);
@@ -788,6 +850,7 @@ export class Agent {
       result.set(r.sessionId, info);
     }
     for (const s of result.values()) s.managed = !!s.recipe;
+    this.profileSessions.note(result.values());
     // plan-limit probes (hidden lh-probe-* sessions in the Longhall probe dir) are not user sessions
     const probeRoot = join(stateDir(), 'probe') + '/';
     for (const [sid, s] of result) if (s.tmux?.session.startsWith(PROBE_PREFIX) || (s.cwd && (s.cwd + '/').startsWith(probeRoot))) result.delete(sid);
@@ -813,10 +876,12 @@ export class Agent {
           this.setState(s.sessionId, { state: s.state }, 'permission-gone');
         }
       }
-      s.dialog = sc.dialog;
+      // 0.26.21: the dialog just answered from the panel/phone still sits on the (cached) screen for a moment: not a new one
+      const dialog = this.answeredDialog(s.sessionId, sc.dialog) ? null : sc.dialog;
+      s.dialog = dialog;
       s.draft = sc.input.present ? sc.input.draft : null;
-      s.expiredRequest = sc.dialog ? this.queue.expiredForDialog(s.sessionId, sc.dialog) : null;
-      s.dialogLead = sc.dialog ? this.dialogLeadFor(s.sessionId, s.tmux.pane, sc.dialog) : (this.dialogLeads.delete(s.sessionId), null);
+      s.expiredRequest = dialog ? this.queue.expiredForDialog(s.sessionId, dialog) : null;
+      s.dialogLead = dialog ? this.dialogLeadFor(s.sessionId, s.tmux.pane, dialog) : (this.dialogLeads.delete(s.sessionId), null);
       if (sc.background?.length) s.background = sc.background;
       if (sc.diffPanel) this.closeDiffPanel(s, sc);
     }));
@@ -858,16 +923,30 @@ export class Agent {
    * get, history, usage, dialog, subscribe and list at once; each resolve built the whole inventory (every recipe,
    * transcript tail and pane screen) on its own - 6 inventories in a row, seconds of a blocked event loop.
    */
-  private sharedLists = new Map<string, { at: number; p: Promise<SessionInfo[]> }>();
+  private sharedLists = new Map<string, { at: number; p: Promise<SessionInfo[]>; list?: SessionInfo[] }>();
   listShared(p: { all?: boolean; tools?: string[] } = {}): Promise<SessionInfo[]> {
     const key = JSON.stringify([!!p.all, p.tools ?? null]);
     const hit = this.sharedLists.get(key);
     if (hit && Date.now() - hit.at < LIST_SHARE_MS) return hit.p;
-    const entry = { at: Date.now(), p: this.listSessions(p) };
+    const entry: { at: number; p: Promise<SessionInfo[]>; list?: SessionInfo[] } = { at: Date.now(), p: this.listSessions(p) };
     this.sharedLists.set(key, entry);
     // a failed list is not shared; the age counts from when the list was ready, not when it was asked for
-    entry.p.then(() => { entry.at = Date.now(); }, () => { if (this.sharedLists.get(key) === entry) this.sharedLists.delete(key); });
+    entry.p.then(list => { entry.at = Date.now(); entry.list = list; }, () => { if (this.sharedLists.get(key) === entry) this.sharedLists.delete(key); });
     return entry.p;
+  }
+
+  /**
+   * 0.26.23: a read-only call's session by its exact sessionId from any shared list ready within maxAgeMs - the hub's
+   * 3-second poll (tools key) included, which resolve's all:true list never reused, so every history / usage read
+   * older than LIST_SHARE_MS built the whole inventory (every recipe ever) again. A list of any other key holds the
+   * same per-session data; only the exact id is taken from it (a name or prefix may match differently in a shorter
+   * list). Not found: resolve as before. Every write drops the shared lists (READ_ONLY_RPC), so none outlives one.
+   */
+  async resolveRead(ref: string, maxAgeMs = LIST_SHARE_MS): Promise<SessionInfo> {
+    const now = Date.now();
+    const ready = [...this.sharedLists.values()].filter(e => e.list && now - e.at < maxAgeMs).sort((a, b) => b.at - a.at);
+    for (const e of ready) { const hit = e.list!.find(s => s.sessionId === ref); if (hit) return { ...hit }; }
+    return this.resolve(ref);
   }
 
   /** Session by full sessionId, prefix (>= 6 chars), tmux session name or display name. */
@@ -920,7 +999,7 @@ export class Agent {
   // ---------- conversation ----------
 
   async subscribe(c: Client, ref: string, fromLine?: number) {
-    const s = await this.resolve(ref);
+    const s = await this.resolveRead(ref, READ_SHARE_MS); // 0.26.23: needs only the transcript path
     if (!s.transcriptPath && s.tool !== 'antigravity') throw new RpcError(ERR.NOT_FOUND, 'no transcript file');
     let fl = this.followers.get(s.sessionId);
     if (!fl) {
@@ -1148,10 +1227,12 @@ export class Agent {
 
   /** TUI dialog open in the session (read-only). */
   async sessionsDialog(p: { sessionId: string }) {
-    const s = await this.resolve(p.sessionId);
+    const s = await this.resolveRead(p.sessionId); // 0.26.23: 1 s as before, any list key; the screen is read fresh
     if (!s.tmux || !s.pid) return { sessionId: s.sessionId, dialog: null, draft: null, expiredRequest: null, readOnly: true };
     const sc = await this.screenOf(s.tmux.pane, true);
-    return { sessionId: s.sessionId, dialog: sc?.dialog ?? null, draft: sc?.input.present ? sc.input.draft : null, expiredRequest: sc?.dialog ? this.queue.expiredForDialog(s.sessionId, sc.dialog) : null };
+    // 0.26.21: as in the session list, the dialog just answered (Claude Code closes it a moment later) is not shown again
+    const dialog = sc?.dialog && !this.answeredDialog(s.sessionId, sc.dialog) ? sc.dialog : null;
+    return { sessionId: s.sessionId, dialog, draft: sc?.input.present ? sc.input.draft : null, expiredRequest: dialog ? this.queue.expiredForDialog(s.sessionId, dialog) : null };
   }
 
   /**
@@ -1248,6 +1329,27 @@ export class Agent {
     writeFileSync(path, buf, { mode: 0o600 });
     if (s.tool === 'codex') writeFileSync(`${path}.json`, JSON.stringify({ sessionId: s.sessionId }), { mode: 0o600 });
     return { ok: true, sessionId: s.sessionId, path, bytes: buf.length };
+  }
+
+  /**
+   * 0.27.4: stops the background shells, tasks and agents of an idle Claude Code session through its own task list and
+   * agent selector (bgstop.mts). Only between turns: a running turn or an open dialog is refused, so no key ever lands
+   * in a dialog or the conversation.
+   */
+  async sessionsStopBackground(p: { sessionId: string; confirm?: boolean }) {
+    const s = await this.resolve(p.sessionId);
+    if (s.tool && s.tool !== 'claude') throw new RpcError(ERR.STATE, 'stopping background work is available for Claude Code sessions');
+    const pane = this.requirePane(s);
+    if (!s.recipe && !p.confirm) throw new RpcError(ERR.NEEDS_CONFIRM, 'unmanaged session - stopping background work requires confirm (a user decision)');
+    if (s.state === 'working' || s.state === 'permission') throw new RpcError(ERR.STATE, `session is ${s.state} - stop the turn first (Stop), then the background work`, { state: s.state });
+    const tty = {
+      capture: () => tm.capture(pane, 60),
+      captureEsc: () => tm.captureEsc(pane, 60),
+      keys: async (...k: string[]) => { await tm.sendKeys(pane, ...k); },
+    };
+    const r = await stopBackground(tty, { now: Date.now, sleep: async (ms: number) => { await sleep(ms); } });
+    this.log(`stop-background ${s.sessionId.slice(0, 8)}: stopped ${r.stopped.length}${r.error ? ` (${r.error})` : ''}`);
+    return { ok: !r.error, sessionId: s.sessionId, ...r };
   }
 
   async sessionsInterrupt(p: { sessionId: string }) {
@@ -1629,18 +1731,32 @@ export class Agent {
   }
 
   /** First message of a session (order brief): pasted after the TUI starts, confirmed by the UserPromptSubmit hook. */
+  /**
+   * 0.26.22: how long the first prompt waits for its submit to show (UserPromptSubmit / working). On a loaded Mac the
+   * hook events reached the agent 30-96 s late (7.12, routine dysk-mac: "start_failed", the session closed unused).
+   * Past the first 20 s the wait goes on only while nothing shows the prompt stuck (see firstPromptStuck).
+   */
+  firstPromptWaitMs = 60_000;
+  /** 0.26.22: how long the first prompt waits for the TUI's input box (drawn late on a loaded machine). */
+  firstPromptBoxMs = 20_000;
   private async sendFirstPrompt(sessionId: string, pane: string, text: string): Promise<boolean> {
     await sleep(1500); // after SessionStart the TUI needs a moment before it accepts a paste
     const t0 = Date.now();
     // a dialog (e.g. trust shown after the start) must not receive the Enter with the brief
-    const sc0 = await this.screenOf(pane, true);
+    let sc0 = await this.screenOf(pane, true);
+    // 0.26.22: the input box may come late on a loaded machine - wait for it (a dialog still stops the send)
+    for (const until = Date.now() + this.firstPromptBoxMs; sc0 && !sc0.dialog && !sc0.input.present && Date.now() < until;) {
+      await sleep(500);
+      sc0 = await this.screenOf(pane, true);
+    }
     if (sc0?.dialog || (sc0 && !sc0.input.present)) return false;
     await tm.pasteText(pane, text);
     await sleep(400);
     const sc1 = await this.screenOf(pane, true);
     if (sc1?.dialog) return false;
     await tm.sendKeys(pane, 'Enter');
-    for (let i = 0; i < 40; i++) {
+    const until = Date.now() + this.firstPromptWaitMs;
+    for (let i = 0; Date.now() < until; i++) {
       const hs = this.states.get(sessionId);
       if (hs?.eventAt && Date.parse(hs.eventAt) >= t0 && (hs.state === 'working' || hs.lastEvent === 'UserPromptSubmit')) return true;
       if (i === 16) {
@@ -1648,6 +1764,8 @@ export class Agent {
         const sc = await this.screenOf(pane, true);
         if (sc?.input.present && sc.input.draft) await tm.sendKeys(pane, 'Enter');
       }
+      // 0.26.22: after 20 s keep waiting for the (late) hook only while the prompt is not visibly stuck
+      if (i >= 40 && i % 6 === 0 && firstPromptStuck(await this.screenOf(pane, true))) return false;
       await sleep(500);
     }
     return false;
@@ -2059,7 +2177,7 @@ export class Agent {
         return { sessionId: s.sessionId, tmux: r.tmux, takenOver: true, restarted: false };
       }
     }
-    // 0.26.20 (owner via Jarl, 6.12): a Longhall session that ended (closed, killed, its tmux session gone) resumes its
+    // 0.26.17 (owner via Jarl, 6.12): a Longhall session that ended (closed, killed, its tmux session gone) resumes its
     // conversation (--resume) in a new longhall-* tmux session - no moveToTmux needed; without a transcript there is
     // nothing to resume
     const resumeEnded = !s.pid && !s.tmux && !!s.recipe && !s.recipe.adopted && !takeover;
@@ -2428,6 +2546,13 @@ export class Agent {
       output = this.queue.respond(p.id, p.decision, { message: p.message, updatedInput, destination: p.destination, rules: p.rules, mode: p.mode }, 'cli');
       if (req.toolName === 'ExitPlanMode' && p.decision !== 'deny' && req.sessionId) this.setState(req.sessionId, { permissionMode: p.mode || 'default' }, 'permissions.respond');
     } catch (e: any) { throw new RpcError(ERR.PARAMS, String(e?.message || e)); }
+    // 0.26.21: until Claude Code closes it (or verifyApplied finds it stayed), the answered dialog is not reported as a
+    // new one; the pane's cached capture (taken by requestDialog above, still with the dialog) is dropped
+    if (req.sessionId) {
+      this.answered.set(req.sessionId, { req, baseId: before?.dialog.baseId ?? null, until: Date.now() + this.verifyDelaysMs.reduce((a, b) => a + b, 0) + 1500 });
+      if (this.answered.size > 200) this.answered.delete(this.answered.keys().next().value!);
+      if (before) this.screens.delete(before.pane);
+    }
     if (before) void this.verifyApplied(req, before, { decision: p.decision, message: p.message ?? null, answers: Array.isArray(p.answers) ? p.answers : null });
     return { ok: true, id: p.id, output };
   }
@@ -2541,6 +2666,21 @@ export class Agent {
     } finally { release(); }
   }
 
+  /**
+   * 0.26.21: requests answered through the hub, per session, until Claude Code closes their terminal dialog. The session
+   * list's screen (cached 1.5 s, the list shared 1 s) still showed the answered question for a few seconds and every
+   * client took it for a new terminal dialog (the phone showed the question again and could notify twice).
+   */
+  private answered = new Map<string, { req: PendingRequest; baseId: string | null; until: number }>();
+  /** The dialog on the session's screen is the one just answered (not reported): no new request of the session owns it and it is not kept as unapplied/expired. */
+  private answeredDialog(sid: string, d: ParsedDialog | null | undefined): boolean {
+    const e = this.answered.get(sid);
+    if (!e || !d) return false;
+    if (Date.now() > e.until) { this.answered.delete(sid); return false; }
+    if (this.queue.list().some(r => r.sessionId === sid) || this.queue.expiredForDialog(sid, d)) return false;
+    return e.baseId ? d.baseId === e.baseId : expiredMatches(e.req, d);
+  }
+
   /** The request's dialog on its session's terminal screen right now (null: no pane, no dialog or another one). */
   private async requestDialog(req: PendingRequest): Promise<{ pane: string; dialog: ParsedDialog } | null> {
     if (!req.sessionId || req.event === 'Elicitation') return null;
@@ -2562,13 +2702,16 @@ export class Agent {
   verifyDelaysMs = [1500, 1500, 2000, 3000];
   private async verifyApplied(req: PendingRequest, before: { pane: string; dialog: ParsedDialog }, u: { decision: string; message: string | null; answers: string[] | null }) {
     const sid = req.sessionId!;
+    // 0.26.21: the answered-dialog entry ends with the check (only the entry of this request: a later answer has its own)
+    const done = () => { if (this.answered.get(sid)?.req.id === req.id) this.answered.delete(sid); };
     for (const ms of this.verifyDelaysMs) {
       await sleep(ms);
-      if (this.queue.list().some(r => r.sessionId === sid)) return; // a new request: the dialog on the screen is its
+      if (this.queue.list().some(r => r.sessionId === sid)) return done(); // a new request: the dialog on the screen is its
       const sc = await this.screenOf(before.pane, true).catch(() => null);
       const d = sc?.dialog;
-      if (!d || d.baseId !== before.dialog.baseId || !expiredMatches(req, d)) return; // closed (or another dialog)
+      if (!d || d.baseId !== before.dialog.baseId || !expiredMatches(req, d)) return done(); // closed (or another dialog)
     }
+    done(); // the dialog stayed: shown again, with the unapplied decision
     if (!this.queue.markUnapplied(req, u)) return;
     this.log(`permission: ${sid.slice(0, 8)} request ${req.id} - Claude Code did not take the ${u.decision} (the terminal dialog still waits ${this.verifyDelaysMs.reduce((a, b) => a + b, 0) / 1000} s later)`);
     logEvent({ at: new Date().toISOString(), event: 'PermissionRequest.unapplied', id: req.id, sessionId: sid, decision: u.decision });
@@ -2642,13 +2785,31 @@ export class Agent {
     const days = Math.max(1, Math.min(Number(p.days) || 7, 120)); // 0.7.0: 120 days for the limit week history
     const collect = join(installDir(), 'collect.mjs');
     if (!existsSync(collect)) throw new RpcError(ERR.INTERNAL, `missing ${collect}`);
-    const r = await run(process.execPath, [collect, '--emit', '--since', `${days}d`, '--machine', this.cfg.name], { timeout: 300000 });
-    if (r.code !== 0) throw new RpcError(ERR.INTERNAL, `collector: ${r.stderr.trim()}`);
-    const recs = r.stdout.split('\n').filter(Boolean).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    let rateLog = '';
+    try { rateLog = readFileSync(join(stateDir(), 'rate-limits.jsonl'), 'utf8'); } catch {}
+    // 0.28.7: account profiles share ~/.claude/projects - the collector tags their sessions from a sessionId -> profile
+    // map; a profile with its own projects directory is scanned separately and tagged whole
+    const mapFile = join(stateDir(), 'usage-profile-map.json');
+    let mapArgs: string[] = [];
+    try {
+      const map = profileSessionMap(this.profileSessions.entries(), this.allRecipes(), rateLog);
+      if (Object.keys(map).length) { mkdirSync(stateDir(), { recursive: true }); writeFileSync(mapFile, JSON.stringify(map)); mapArgs = ['--profile-map', mapFile]; }
+    } catch (e: any) { this.log(`usage: profile session map: ${e?.message || e}`); }
+    const base = [collect, '--emit', '--since', `${days}d`, '--machine', this.cfg.name];
+    const runs = [run(process.execPath, [...base, ...mapArgs], { timeout: 300000 })];
+    const extra = ownProfileRoots(listProfiles().filter(x => !x.isDefault).map(x => ({ id: x.id, claudeDir: claudeConfigDir(x.id) })), join(HOME, '.claude', 'projects'));
+    for (const x of extra) runs.push(run(process.execPath, [...base, '--root', x.root, '--profile', x.profile], { timeout: 300000 }));
+    const rs = await Promise.all(runs);
+    if (rs[0].code !== 0) throw new RpcError(ERR.INTERNAL, `collector: ${rs[0].stderr.trim()}`);
+    const recs: any[] = [];
+    rs.forEach((r, i) => {
+      if (r.code !== 0) { this.log(`usage: collector for profile ${extra[i - 1].profile}: ${r.stderr.trim().slice(0, 200)}`); return; }
+      for (const l of r.stdout.split('\n')) { if (!l) continue; try { recs.push(JSON.parse(l)); } catch {} }
+    });
     if (p.raw) {
-      // limit % log from this machine's status line (for calibration in longhall-server)
+      // limit % log from this machine's status line (for calibration in longhall-server); only the owner's account
       const rateLimits: any[] = [];
-      try { for (const l of readFileSync(join(stateDir(), 'rate-limits.jsonl'), 'utf8').split('\n')) { if (l.trim()) { try { const x = JSON.parse(l); if (!x.profile) rateLimits.push(x); } catch {} } } } catch {}
+      for (const l of rateLog.split('\n')) { if (l.trim()) { try { const x = JSON.parse(l); if (!x.profile) rateLimits.push(x); } catch {} } }
       return { machine: this.cfg.name, days, records: recs, rateLimits };
     }
     const sessions = new Map<string, any>();
@@ -2657,11 +2818,11 @@ export class Agent {
     const limits: any[] = [];
     for (const x of recs) {
       if (x.t === 'session' && !x.agentId) meta.set(x.sid, x);
-      else if (x.t === 'stats') stats = x;
+      else if (x.t === 'stats') { if (!x.profile) stats = x; }
       else if (x.t === 'limit') limits.push(x);
       else if (x.t === 'msg') {
         let s = sessions.get(x.sid);
-        if (!s) { s = { sid: x.sid, msgs: 0, in: 0, cw5: 0, cw1h: 0, cr: 0, out: 0, subagentMsgs: 0, models: {} as Record<string, number>, entrypoint: x.entrypoint, first: x.ts, last: x.ts }; sessions.set(x.sid, s); }
+        if (!s) { s = { sid: x.sid, ...(x.profile ? { profile: x.profile } : {}), msgs: 0, in: 0, cw5: 0, cw1h: 0, cr: 0, out: 0, subagentMsgs: 0, models: {} as Record<string, number>, entrypoint: x.entrypoint, first: x.ts, last: x.ts }; sessions.set(x.sid, s); }
         s.msgs++; s.in += x.in; s.cw5 += x.cw5; s.cw1h += x.cw1h; s.cr += x.cr; s.out += x.out;
         if (x.agentId) s.subagentMsgs++;
         s.models[x.model] = (s.models[x.model] || 0) + 1;

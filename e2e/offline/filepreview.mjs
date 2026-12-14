@@ -5,7 +5,9 @@
 //   cd web && npm run build && cd ../e2e && LONGHALL_PW=/path/to/playwright/index.js node offline/filepreview.mjs
 import '../../testing/tmpclean.mjs'; // removes the temp dirs this script creates (browser profiles included), on exit
 import { createServer } from 'node:http';
-import { readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync, statSync, mkdtempSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join, extname, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -35,7 +37,7 @@ const D = '/Users/e2e/dev/app';
 const session = { sessionId: SID, tool: 'claude', name: 'e2e-files', cwd: D, kind: 'interactive', managed: true, adopted: false, writable: true,
   tmux: { session: 'longhall-e2e', window: 0, pane: '%9' }, pid: 99999, state: 'idle', stateSource: 'hook', model: 'claude-haiku-5-5', configuredModel: 'haiku', effort: 'low', permissionMode: 'default',
   lastActivity: now(), eventAt: now(), pending: 0, dialog: null, draft: null, recipe: null };
-const machine = { name: M, status: 'online', since: Date.now(), lastError: null, info: { version: '0.23.43', platform: 'darwin', features: ['file-preview'] }, stale: false, sessionsAt: Date.now(),
+const machine = { name: M, status: 'online', since: Date.now(), lastError: null, info: { version: '0.23.43', platform: 'darwin', features: ['file-preview', 'media-stream'] }, stale: false, sessionsAt: Date.now(),
   dirs: [{ path: D, name: 'app', configured: true, sessions: [session] }], permissions: [] };
 const entry = (line, type, blocks) => ({ line, uuid: `u${line}`, parentUuid: null, type, rawType: type, timestamp: now(), isSidechain: false, blocks });
 const TEXT = [
@@ -55,6 +57,8 @@ const HISTORY = [
   entry(3, 'user', [{ kind: 'tool_result', toolUseId: 't1', content: 'ok', isError: false }]),
   entry(4, 'assistant', [{ kind: 'text', text: `The report: \`${D}/report/index.html\`` }]),
 ];
+// 0.27.7: films (only in the film step's conversation) - a bare name with a film extension is a file link too
+const FILMS = entry(5, 'assistant', [{ kind: 'text', text: `The films: \`promo.mp4\`, \`${D}/media/promo.webm\`, \`${D}/media/old.avi\`` }]);
 // 2x1 and 1x2 PNGs: different shapes, so a test can tell which one is shown
 const PNG = {
   square: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGioAAAAASUVORK5CYII=',
@@ -75,9 +79,18 @@ const FILES = {
   [`${D}/report/data/rows.json`]: { kind: 'text', mediaType: 'text/plain', body: Buffer.from('{"rows":["PL","DE","US"]}') },
   [`${D}/data/leads.csv`]: { kind: 'text', mediaType: 'text/plain', body: Buffer.from('name,city,"note, with comma"\nAnna,Kraków,"said ""yes"""\nJan,Gdańsk,-\n') },
 };
+// 0.27.7: real films (3 s, ~1 MB each) so the browsers really play and seek them; parts of at most 64 KB, as the hub
+// answers the player's Range requests with the agent's parts (server/src/http.mts, agent/src/files.mts readSessionRange)
+const MEDIA_DIR = mkdtempSync(join(tmpdir(), 'lh-e2e-media-'));
+const ff = (out, args) => { execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=duration=3:size=320x240:rate=25', ...args, join(MEDIA_DIR, out)]); return readFileSync(join(MEDIA_DIR, out)); };
+FILES[`${D}/promo.mp4`] = { kind: 'video', mediaType: 'video/mp4', body: ff('promo.mp4', ['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-b:v', '2M', '-movflags', '+faststart']) };
+FILES[`${D}/media/promo.webm`] = { kind: 'video', mediaType: 'video/webm', body: ff('promo.webm', ['-c:v', 'libvpx-vp9', '-b:v', '2M']) };
+FILES[`${D}/media/old.avi`] = { kind: 'video', mediaType: 'video/x-msvideo', body: ff('old.avi', ['-c:v', 'mpeg4', '-b:v', '1M']) };
+const PART = 16 << 10;
 const resolveP = p => (p.startsWith('~/') ? '/Users/e2e' + p.slice(1) : p.startsWith('/') ? p : `${D}/${p}`);
 
-async function open(browser, viewport) {
+async function open(browser, viewport, opts = {}) {
+  const history = opts.films ? [...HISTORY, FILMS] : HISTORY;
   const ctx = await browser.newContext({ viewport, locale: 'en-GB', colorScheme: 'light', serviceWorkers: 'block' });
   const page = await ctx.newPage();
   const asked = [], reveals = [];
@@ -107,13 +120,23 @@ async function open(browser, viewport) {
       if (url.searchParams.get('info') === '1' && url.searchParams.get('prepare') === '1') { await new Promise(r => setTimeout(r, 300)); return json(200, { kind: f.kind, converter: true, pdfSize: f.body.length }); }
       if (url.searchParams.get('info') === '1') return json(200, { path: p, name: p.split('/').pop(), dir: p.replace(/\/[^/]*$/, ''), size: f.body.length, mtime: now(), kind: f.kind, mediaType: f.mediaType, tooLarge: false, ...(f.kind === 'office' ? { converter: true, hasNotes: true } : {}) });
       if (url.searchParams.get('notes') === '1') return json(200, { notes: f.notes || null });
+      if (url.searchParams.get('stream') === '1') {
+        const size = f.body.length, h = (await r.allHeaders()).range || '';
+        const m = /^bytes=(\d*)-(\d*)$/.exec(h);
+        let a = 0, b = null;
+        if (m && !m[1] && m[2]) a = Math.max(0, size - Number(m[2])); else if (m) { a = Number(m[1] || 0); b = m[2] ? Number(m[2]) : null; }
+        if (a >= size) return route.fulfill({ status: 416, body: 'range outside the file' });
+        const end = Math.min(b ?? size - 1, size - 1, a + PART - 1);
+        asked.push(`range:${a}-${end}`);
+        return route.fulfill({ status: 206, headers: { 'content-type': f.mediaType, 'accept-ranges': 'bytes', 'content-range': `bytes ${a}-${end}/${size}`, 'content-length': String(end - a + 1) }, body: f.body.subarray(a, end + 1) });
+      }
       return route.fulfill({ status: 200, contentType: f.kind === 'image' || f.kind === 'pdf' || f.kind === 'office' ? f.mediaType : 'text/plain; charset=utf-8', body: f.body });
     }
     if (/\/page$/.test(url.pathname) && r.method() === 'POST') return json(200, pages.issue(M, SID, r.postDataJSON().path, r.postDataJSON().web === true));
     if (/\/reveal$/.test(url.pathname) && r.method() === 'POST') { reveals.push(r.postDataJSON()); return json(200, { ok: true }); }
     if (url.pathname === '/api/desk/active') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); // 0.26.4: panel activity, not a write
     if (r.method() !== 'GET') return json(200, { ok: true });
-    if (/\/history/.test(url.pathname)) return json(200, url.searchParams.get('afterLine') ? { entries: [], from: 0, total: 3, done: true } : { entries: HISTORY, from: 0, total: 3, done: true });
+    if (/\/history/.test(url.pathname)) return json(200, url.searchParams.get('afterLine') ? { entries: [], from: 0, total: 3, done: true } : { entries: history, from: 0, total: 3, done: true });
     const shape = { '/api/orders': { orders: [] }, '/api/pins': { pins: [] }, '/api/notifications': { notifications: [], sinks: [] }, '/api/machines': { machines: [] }, '/api/routines': { routines: [] } }[url.pathname];
     if (shape) return json(200, shape);
     if (/\/roles$/.test(url.pathname)) return json(200, { roles: [], roleMode: 'append' });
@@ -330,6 +353,30 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     await shot(page, `fp-${engine}-390`);
     await page.getByLabel('Back to the conversation').click();
     await page.locator('[data-testid="right-panel"]').waitFor({ state: 'detached' });
+    await ctx.close();
+  });
+
+  await step(engine, '0.27.7: a film plays in the panel from parts and seeks; a format the browser cannot play offers Open on the Mac', async () => {
+    const { page, ctx, asked, reveals } = await open(browser, { width: 1500, height: 900 }, { films: true });
+    // Playwright's Chromium has no H.264 (Chrome and Safari do): there the WebM plays, in WebKit (the Mac app) the MP4
+    const film = engine === 'chromium' ? 'media/promo.webm' : 'promo.mp4';
+    await page.locator(`[data-file-path$="${film}"]`).click();
+    const v = page.locator('[data-testid="fp-video"]');
+    await v.waitFor();
+    await page.waitForFunction(() => { const e = document.querySelector('[data-testid="fp-video"]'); return e && e.readyState >= 1 && e.duration > 2; }, null, { timeout: 15000 });
+    assert.ok(Math.abs(await v.evaluate(e => e.duration) - 3) < 0.3, 'the whole length is known');
+    assert.match(await page.locator('.fp-foot').innerText(), /320 × 240/);
+    await v.evaluate(e => new Promise((res, rej) => { e.addEventListener('seeked', res, { once: true }); e.addEventListener('error', () => rej(new Error('media error ' + e.error?.code)), { once: true }); e.currentTime = 2.5; }));
+    await page.waitForFunction(() => document.querySelector('[data-testid="fp-video"]').readyState >= 2, null, { timeout: 15000 });
+    assert.ok(asked.filter(a => a.startsWith('range:')).length >= 2, `the player read parts: ${asked.filter(a => a.startsWith('range:')).join(' ')}`);
+    await shot(page, `fp-${engine}-video`);
+    // AVI (MPEG-4 part 2) plays in neither: the panel says so and offers the Mac
+    await page.locator('[data-file-path$="old.avi"]').click();
+    await page.locator('[data-testid="fp-media-error"]').waitFor({ timeout: 15000 });
+    assert.match(await page.locator('[data-testid="fp-media-error"]').innerText(), /does not play in the panel[\s\S]*video\/x-msvideo/);
+    await page.locator('[data-testid="fp-media-open-mac"]').click();
+    for (let i = 0; i < 20 && !reveals.length; i++) await page.waitForTimeout(50);
+    assert.deepEqual(reveals, [{ path: `${D}/media/old.avi`, mode: 'open' }]);
     await ctx.close();
   });
 

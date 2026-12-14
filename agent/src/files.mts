@@ -7,11 +7,16 @@ import { tmpdir, userInfo } from 'node:os';
 import { RpcError, ERR } from './rpc.mjs';
 import { OFFICE_EXT, findSoffice, officePdf, pptxNotes, MAX_OFFICE_PDF } from './officeview.mjs';
 
-export type FileKind = 'image' | 'markdown' | 'pdf' | 'office' | 'text' | 'other';
+export type FileKind = 'image' | 'markdown' | 'pdf' | 'office' | 'text' | 'video' | 'audio' | 'other';
 export interface FileRoots { home: string; cwd: string | null; uploads: string; extra?: string[] }
 
 const IMAGE: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif', bmp: 'image/bmp', ico: 'image/x-icon' };
 const MARKDOWN = new Set(['md', 'markdown', 'mdx']);
+/** 0.27.7: films and sound play in the panel, read in parts (readSessionRange) - any size, the player can seek */
+const VIDEO: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', ogv: 'video/ogg', mkv: 'video/x-matroska', avi: 'video/x-msvideo' };
+const AUDIO: Record<string, string> = { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac' };
+/** the largest part of a film or sound file one request reads */
+export const MAX_RANGE = 2 << 20;
 const TEXT = new Set(['txt', 'log', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'yml', 'yaml', 'xml', 'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'mts', 'tsx', 'jsx', 'py', 'sh', 'bash', 'zsh', 'java', 'kt', 'kts', 'sql', 'toml', 'ini', 'conf', 'cfg', 'properties', 'swift', 'go', 'rs', 'rb', 'php', 'c', 'h', 'cpp', 'hpp', 'cs', 'gradle', 'diff', 'patch', 'srt', 'vtt', 'tex', 'rst', 'org', 'adoc', 'gitignore', 'dockerfile']);
 /** Text is sent up to this size (the rest is cut, the panel says so); images and PDFs up to MAX_BINARY. */
 export const MAX_TEXT = 2 << 20;
@@ -27,6 +32,8 @@ export function fileKind(path: string): { kind: FileKind; mediaType: string } {
   if (IMAGE[ext]) return { kind: 'image', mediaType: IMAGE[ext] };
   if (MARKDOWN.has(ext)) return { kind: 'markdown', mediaType: 'text/markdown' };
   if (ext === 'pdf') return { kind: 'pdf', mediaType: 'application/pdf' };
+  if (VIDEO[ext]) return { kind: 'video', mediaType: VIDEO[ext] };
+  if (AUDIO[ext]) return { kind: 'audio', mediaType: AUDIO[ext] };
   // 0.24.2: shown as a PDF converted by LibreOffice (officeview.mts)
   if (OFFICE_EXT.has(ext)) return { kind: 'office', mediaType: 'application/pdf' };
   if (TEXT.has(ext) || name === 'makefile' || name === 'dockerfile' || name === 'readme') return { kind: 'text', mediaType: 'text/plain' };
@@ -99,10 +106,11 @@ export function readSessionFile(raw: unknown, r: FileRoots, content: boolean, as
   const { kind, mediaType } = fileKind(rp);
   const limit = !asset && (kind === 'text' || kind === 'markdown') ? MAX_TEXT : MAX_BINARY;
   const text = !asset && (kind === 'text' || kind === 'markdown');
-  const tooLarge = !text && st.size > MAX_BINARY;
+  // a film or sound file is never too large to play: the panel reads it in parts (only a whole download has the limit)
+  const tooLarge = !text && kind !== 'video' && kind !== 'audio' && st.size > MAX_BINARY;
   const info: FileInfo = { path: abs, name: basename(abs), dir: dirname(abs), size: st.size, mtime: st.mtime.toISOString(), kind, mediaType, tooLarge };
   if (!content) return { ...info, ...(text && st.size > limit ? { truncated: true } : {}) };
-  if (tooLarge) throw new RpcError(ERR.PARAMS, `too large to preview (${Math.round(st.size / 1048576)} MB, limit ${MAX_BINARY >> 20} MB)`);
+  if (tooLarge || st.size > MAX_BINARY && !text) throw new RpcError(ERR.PARAMS, `too large to preview (${Math.round(st.size / 1048576)} MB, limit ${MAX_BINARY >> 20} MB)`);
   if (!asset && (kind === 'other' || kind === 'office')) throw new RpcError(ERR.PARAMS, 'no preview for this file type');
   const n = Math.min(st.size, limit);
   const buf = Buffer.alloc(n);
@@ -115,8 +123,28 @@ export function readSessionFile(raw: unknown, r: FileRoots, content: boolean, as
  * 0.24.2: the preview of a file with office files: info (with whether this machine can convert it and has notes),
  * the content (an office file as its converted PDF) or the speaker notes of a .pptx.
  */
-export async function previewFile(raw: unknown, r: FileRoots, o: { content?: boolean; notes?: boolean; prepare?: boolean; asset?: boolean }): Promise<FileInfo & { data?: string; notes?: { slide: number; text: string }[] | null; converter?: boolean; hasNotes?: boolean; pdfSize?: number }> {
+/**
+ * 0.27.7: a part of a film or sound file for the panel's player (HTTP Range through the hub): bytes `start` to `end`
+ * (inclusive, at most MAX_RANGE), checked like every preview. Only video and audio files.
+ */
+export function readSessionRange(raw: unknown, r: FileRoots, start: unknown, end: unknown): FileInfo & { data: string; start: number; end: number } {
+  const info = readSessionFile(raw, r, false);
+  if (info.kind !== 'video' && info.kind !== 'audio') throw new RpcError(ERR.PARAMS, 'only a film or a sound file is read in parts');
+  const a = Number(start);
+  if (!Number.isInteger(a) || a < 0 || a >= Math.max(info.size, 1)) throw new RpcError(ERR.PARAMS, `range start ${String(start)} outside the file (${info.size} bytes)`);
+  const asked = end === undefined || end === null || end === '' ? info.size - 1 : Number(end);
+  if (!Number.isInteger(asked) || asked < a) throw new RpcError(ERR.PARAMS, 'range end before its start');
+  const b = Math.min(asked, info.size - 1, a + MAX_RANGE - 1);
+  const n = Math.max(0, b - a + 1);
+  const buf = Buffer.alloc(n);
+  const fd = openSync(realpathSync(info.path), 'r');
+  try { let off = 0; while (off < n) { const k = readSync(fd, buf, off, n - off, a + off); if (!k) break; off += k; } } finally { closeSync(fd); }
+  return { ...info, data: buf.toString('base64'), start: a, end: a + n - 1 };
+}
+
+export async function previewFile(raw: unknown, r: FileRoots, o: { content?: boolean; notes?: boolean; prepare?: boolean; asset?: boolean; range?: { start?: unknown; end?: unknown } }): Promise<FileInfo & { data?: string; notes?: { slide: number; text: string }[] | null; converter?: boolean; hasNotes?: boolean; pdfSize?: number; start?: number; end?: number }> {
   if (o.asset) return readSessionFile(raw, r, true, true);
+  if (o.range) return readSessionRange(raw, r, o.range.start, o.range.end);
   const info = readSessionFile(raw, r, false);
   if (info.kind !== 'office') return o.content ? readSessionFile(raw, r, true) : o.notes ? { ...info, notes: null } : info;
   const real = realpathSync(info.path);

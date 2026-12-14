@@ -7,6 +7,8 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export const PAIR_TTL = 5 * 60_000;
 export const DEVICE_TTL = 30 * 86400_000;
 export const DEVICE_COOKIE = 'longhall_device';
+/** 0.26.23: last_used_at resolution */
+export const LAST_USED_EVERY_MS = 60_000;
 export type DeviceScope = 'read' | 'message' | 'respond';
 export interface Device { id: string; name: string; scopes: DeviceScope[]; createdAt: number; expiresAt: number; lastUsedAt: number | null; revokedAt: number | null }
 
@@ -33,6 +35,8 @@ export class PairingCodes {
 export class Devices {
   codes: PairingCodes;
   private attempts = new Map<string, { count: number; until: number }>();
+  /** 0.26.23: when this process last wrote a device's last_used_at */
+  private usedWrites = new Map<string, number>();
   constructor(private db: Db) {
     this.codes = new PairingCodes(db);
     db.db.exec(`create table if not exists devices (
@@ -76,8 +80,18 @@ export class Devices {
     const r = this.db.db.prepare('select * from devices where token_hash = ? and revoked_at is null and expires_at > ?').get(hash(token), now);
     if (!r) return null;
     const device = this.view(r);
-    this.db.db.prepare('update devices set last_used_at = ? where id = ?').run(now, device.id);
+    // 0.26.23: the phone polls every few seconds - last_used_at (the panel's "Last used", nothing else) is written at
+    // most once a minute per device, the first request after a start always writes; expiry is expires_at, not this
+    const wrote = this.usedWrites.get(device.id);
+    if (wrote === undefined || now - wrote >= LAST_USED_EVERY_MS || now < wrote) {
+      this.db.db.prepare('update devices set last_used_at = ? where id = ?').run(now, device.id);
+      this.usedWrites.set(device.id, now);
+    }
     return device;
+  }
+  /** 0.26.23: a device authenticated earlier in this request is still connected (revoked or expired meanwhile = false). Read only. */
+  stillValid(id: string, now = Date.now()): boolean {
+    return !!this.db.db.prepare('select 1 from devices where id = ? and revoked_at is null and expires_at > ?').get(id, now);
   }
   list(): Device[] { return this.db.db.prepare('select * from devices order by created_at desc').all().map(r => this.view(r)); }
   revoke(id: string, actor: string) {

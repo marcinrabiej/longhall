@@ -181,9 +181,10 @@ export function agyPermissionChoices(d: ParsedDialog | null): { decision: 'yes' 
   if (d?.kind !== 'permission') return [];
   const text = (d.text || '').trim();
   // What is being approved must be on the card. A command: its "Requesting permission for:" block, after the reason Auto
-  // mode may put first (0.18.32). A file or MCP tool: agy's "Allow ...?" question with the file or tool above it.
+  // mode may put first (0.18.32). A file or MCP tool: agy's "Allow ...?" question with the file or tool above it;
+  // 0.28.7: an edit of an existing file asks "Accept this file edit?" under the file and its diff.
   const command = /^(?:Reason:[\s\S]*?\n)?Requesting permission for:\s*\n\s*\S/.test(text);
-  const named = /^Allow\b.*\?$/i.test((d.question || '').trim()) && !!text;
+  const named = /^(?:Allow\b.*|Accept this file edit)\?$/i.test((d.question || '').trim()) && !!text;
   if (!command && !named) return [];
   // only the one-time answers: "always" (for the conversation or saved to settings) stays in the terminal
   const once = (re: RegExp) => d.options.filter(o => re.test(o.label) && !/\balways\b/i.test(o.label));

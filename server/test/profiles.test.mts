@@ -1,5 +1,5 @@
 // 0.24.0: account profiles on the hub - the active profile per machine, the profile a new session starts on (the active
-// one unless named; never for the coordinator or a routine run), older agents, the panel-only routes.
+// one unless named, the coordinator too since 0.27.8; never for a routine run), older agents, the panel-only routes.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -57,13 +57,15 @@ test('the active profile: default until set, only an existing one, an event and 
   assert.equal(list.active, 'anna');
 });
 
-test('a new session starts on the active profile unless it names one; the coordinator and routine runs stay on the default', async () => {
+test('a new session starts on the active profile unless it names one, the coordinator too (0.27.8); routine runs bring their own', async () => {
   await create({ cwd: '/w', name: 'a' });
   assert.equal(created().profile, 'anna');
   await create({ cwd: '/w', name: 'b', profile: 'default' });
   assert.equal(created().profile, undefined, 'the default profile is sent as none');
   await create({ cwd: '/w', name: 'c', role: 'jarl' });
-  assert.equal(created().profile, undefined, 'Jarl');
+  assert.equal(created().profile, 'anna', 'Jarl follows the active account');
+  await create({ cwd: '/w', name: 'c2', role: 'jarl', profile: 'default' });
+  assert.equal(created().profile, undefined, 'Jarl on the default account when named')
   await create({ cwd: '/w', name: 'd', tool: 'codex' });
   assert.equal(created().profile, 'anna', 'every tool');
 });

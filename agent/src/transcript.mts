@@ -390,12 +390,35 @@ function tailInfoRead(path: string, maxLines: number): TailInfo {
 }
 
 /** Transcript path: first the directory of the encoded cwd, then a search of all projects. */
-/** 0.16.14: where a transcript was found (a file does not move) and when a search found none (a new session's file
- * appears with its first message - searched again after MISS_TTL_MS). A list of 200 recipes searched every project
- * directory for each one that had no file in its cwd's directory. */
+/** 0.16.14: where a transcript was found (a file does not move). */
 const foundAt = new Map<string, string>();
-const missedAt = new Map<string, number>();
-const MISS_TTL_MS = 10_000;
+/**
+ * 0.26.23: the transcripts of every project directory (sessionId set per directory), for the search outside the cwd's
+ * directory. Before, each search did one existsSync per project directory and a miss was kept for 10 s: an `all` list
+ * of 700 recipes - 560 of them without a transcript any more - did ~40 000 existsSync every 10 s. Now the directories
+ * are stat-ed at most once per INDEX_CHECK_MS and one is read again only when its mtime changed (a new file) or is
+ * younger than 2 s (a file created in the same instant as the last read); a new transcript is found within a second.
+ */
+const INDEX_CHECK_MS = 1000;
+let tIndex: { root: string; at: number; dirs: Map<string, { mtimeMs: number; ids: Set<string> }> } | null = null;
+function transcriptIndex(root: string) {
+  const now = Date.now();
+  if (tIndex && tIndex.root === root && now - tIndex.at < INDEX_CHECK_MS) return tIndex;
+  const prev = tIndex?.root === root ? tIndex.dirs : new Map<string, { mtimeMs: number; ids: Set<string> }>();
+  const dirs = new Map<string, { mtimeMs: number; ids: Set<string> }>();
+  let names: string[] = [];
+  try { names = readdirSync(root); } catch {}
+  for (const d of names) {
+    let mtimeMs: number;
+    try { mtimeMs = statSync(join(root, d)).mtimeMs; } catch { continue; }
+    const old = prev.get(d);
+    if (old && old.mtimeMs === mtimeMs && now - mtimeMs > 2000) { dirs.set(d, old); continue; }
+    const ids = new Set<string>();
+    try { for (const f of readdirSync(join(root, d))) if (f.endsWith('.jsonl')) ids.add(f.slice(0, -6)); } catch { continue; }
+    dirs.set(d, { mtimeMs, ids });
+  }
+  return (tIndex = { root, at: now, dirs });
+}
 
 export function findTranscript(sessionId: string, cwd?: string | null): string | null {
   const root = projectsRoot();
@@ -405,15 +428,11 @@ export function findTranscript(sessionId: string, cwd?: string | null): string |
   }
   const known = foundAt.get(sessionId);
   if (known && existsSync(known)) return known;
-  const missed = missedAt.get(sessionId);
-  if (missed && Date.now() - missed < MISS_TTL_MS) return null;
-  try {
-    for (const d of readdirSync(root)) {
-      const p = join(root, d, `${sessionId}.jsonl`);
-      if (existsSync(p)) { foundAt.set(sessionId, p); missedAt.delete(sessionId); return p; }
-    }
-  } catch {}
-  missedAt.set(sessionId, Date.now());
+  for (const [d, e] of transcriptIndex(root).dirs) {
+    if (!e.ids.has(sessionId)) continue;
+    const p = join(root, d, `${sessionId}.jsonl`);
+    if (existsSync(p)) { foundAt.set(sessionId, p); return p; }
+  }
   return null;
 }
 

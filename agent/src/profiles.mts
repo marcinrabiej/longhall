@@ -24,7 +24,7 @@ interface Registry { defaultName?: string; profiles: { id: string; name: string;
 /** Entries of ~/.claude every profile shares (linked); the rest (sessions/, jobs/, state, cache...) stays its own. */
 export const CLAUDE_SHARED = ['settings.json', 'settings.local.json', 'CLAUDE.md', 'skills', 'agents', 'commands', 'plugins', 'hooks', 'projects', 'plans', 'file-history', 'history.jsonl', 'paste-cache', 'longhall', 'output-styles', 'statusline.sh'];
 /** Entries of ~/.codex every profile shares (linked); auth.json and models_cache.json stay its own. */
-export const CODEX_SHARED = ['config.toml', 'AGENTS.md', 'rules', 'plugins', 'skills', 'memories', 'mcp', 'prompts', 'sessions', 'archived_sessions', 'session_index.jsonl', '.personality_migration', '.sandbox_migration'];
+export const CODEX_SHARED = ['config.toml', 'AGENTS.md', 'rules', 'plugins', 'skills', 'agents', 'memories', 'mcp', 'prompts', 'sessions', 'archived_sessions', 'session_index.jsonl', '.personality_migration', '.sandbox_migration'];
 /** Keys of ~/.claude.json copied into a profile's .claude.json (machine-wide choices, not the account). */
 const CLAUDE_JSON_SHARED = ['mcpServers', 'diffSidebarOpen', 'theme', 'editorMode', 'autoUpdates', 'verbose'];
 

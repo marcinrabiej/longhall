@@ -203,3 +203,21 @@ test('inbox: a working session queues an unforced service message and delivers i
     assert.equal(delivered.at(-1), 'steer now');
   } finally { srv.close(); hub.stop(); await fa.stop(); }
 });
+
+test('0.28.6: waiting messages follow /clear to the new session id (chains end on the last one)', async () => {
+  const db = new Db(':memory:');
+  const events: any[] = [];
+  const hub: any = { emit: (_t: string, e: any) => events.push(e), machines: new Map() };
+  const inbox = new InboxService(db, hub);
+  const add = (sessionId: string, text: string) => db.inboxAdd({ machine: 'node-a', sessionId, text, force: false, submit: true, confirm: false, actor: 'service:x', service: true, reason: 'x', kind: 'fyi', batch: 'passive-fyi', notBefore: '2999-01-01T00:00:00.000Z' } as any);
+  const a = add('A', 'one'), b = add('A', 'two'), other = add('Q', 'stays');
+  db.inboxSet(add('A', 'done'), { status: 'delivered' } as any);
+  inbox.followClear('node-a', [{ sessionId: 'A2', cleared: { from: 'A' } }, { sessionId: 'A3', cleared: { from: 'A2' } }, { sessionId: 'Z', cleared: null }]);
+  assert.deepEqual([a, b].map(id => db.inboxGet(id).sessionId), ['A3', 'A3']);
+  assert.equal(db.inboxGet(other).sessionId, 'Q');
+  assert.deepEqual(db.inboxOpen('node-a', 'A3').map((r: any) => r.text), ['one', 'two']);
+  assert.equal(db.inboxOpen('node-a', 'A').length, 0);
+  assert.ok(events.some(e => e.type === 'inbox' && e.sessionId === 'A3'));
+  inbox.stop?.();
+  db.close?.();
+});

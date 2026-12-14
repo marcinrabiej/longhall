@@ -205,6 +205,17 @@ test('renderHistory: async questions remain visible independently of tool acknow
   assert.match(out, /Local only/);
 });
 
+test('0.27.6 sessions create resumeFrom: continues an earlier conversation through the hub (--resume --fork-session)', async () => {
+  const id = 'f0119b5f-df4c-4e26-a0c6-751c00957c01';
+  const r = await call('sessions', { action: 'create', machine: 'hub', cwd: '/home/dev/acme-app', name: 'Order 238 - fixes', resumeFrom: id, prompt: 'Three fixes' });
+  assert.ok(!r.isError, text(r));
+  assert.deepEqual([last().method, last().path], ['POST', '/api/machines/hub/sessions']);
+  assert.deepEqual(last().body.recipe.extraArgs, ['--resume', id, '--fork-session']);
+  assert.match(text(r), new RegExp(`continues the conversation of ${id}`));
+  const bad = await call('sessions', { action: 'create', machine: 'hub', cwd: '/x', name: 'x', resumeFrom: '--dangerously-skip-permissions' });
+  assert.equal(bad.isError, true, 'only a session id');
+});
+
 test('renderHistory: tool_result as [result ...], images, errors', () => {
   const out = renderHistory([
     ...HISTORY.entries,
@@ -613,7 +624,7 @@ test('armory mcp: read-only overview of canon servers, per node and tool, adopta
 test('armory library (0.23.0): read-only sections, bindings, their source and the check; changes go through propose', async () => {
   const r = await call('armory', { action: 'library' });
   assert.ok(!r.isError);
-  assert.match(text(r), /Library: me \(private: 1 skill\(s\), 1 role\(s\)\)/);
+  assert.match(text(r), /Library: me \(private: 1 skill\(s\), 1 role\(s\), 2 agent\(s\)\)/);
   assert.match(text(r), /Source of skills and roles: bindings\.json in me\./);
   assert.match(text(r), /2 binding\(s\); check ok/);
   assert.match(text(r), /action=propose/);
@@ -622,9 +633,14 @@ test('armory library (0.23.0): read-only sections, bindings, their source and th
   // 0.24.0: library skills in project checkouts
   assert.match(text(r), /Project skills: notes -> example\.com\/acme\/app on laptop: linked\./);
   // 0.24.1: kept in repositories (mode repo)
-  assert.match(text(r), /In repositories: release-notes -> example\.com\/acme\/app on laptop: branch ready \(longhall\/library-20261123-abc123\) \(prepare a branch or accept a change in the panel, Armory > Library\)\./);
+  assert.match(text(r), /In repositories: release-notes -> example\.com\/acme\/app on laptop: branch ready \(longhall\/library-20261123-abc123\); agent reviewer -> example\.com\/acme\/app on laptop: not in repo \(prepare a branch or accept a change in the panel, Armory > Library\)\./);
+  // 0.27.0: library agents in project checkouts
+  assert.match(text(r), /Project agents: reviewer -> example\.com\/acme\/app on laptop: pending\./);
   assert.deepEqual(JSON.parse(text(r).slice(text(r).indexOf('\n\n') + 2)).projectPlaces, [{ binding: 'b_00000003', project: 'example.com/acme/app', name: 'notes', mode: 'link', node: 'laptop', state: 'linked', reason: null },
-    { binding: 'b_00000004', project: 'example.com/acme/app', name: 'release-notes', mode: 'repo', node: 'laptop', state: 'branch ready', reason: 'branch longhall/library-20261123-abc123 is ready to merge (~/dev/app/.longhall-worktrees/library-20261123-abc123)', branch: { branch: 'longhall/library-20261123-abc123', worktree: '~/dev/app/.longhall-worktrees/library-20261123-abc123', commit: 'c1' }, base: 'origin/main' }]);
+    { binding: 'b_00000004', project: 'example.com/acme/app', name: 'release-notes', mode: 'repo', node: 'laptop', state: 'branch ready', reason: 'branch longhall/library-20261123-abc123 is ready to merge (~/dev/app/.longhall-worktrees/library-20261123-abc123)', branch: { branch: 'longhall/library-20261123-abc123', worktree: '~/dev/app/.longhall-worktrees/library-20261123-abc123', commit: 'c1' }, base: 'origin/main' },
+    { binding: 'b_00000006', kind: 'agent', project: 'example.com/acme/app', name: 'reviewer', mode: 'link', node: 'laptop', state: 'pending', reason: 'waiting for deploy' },
+    { binding: 'b_00000007', kind: 'agent', project: 'example.com/acme/app', name: 'reviewer', mode: 'repo', node: 'laptop', state: 'not in repo', reason: 'no .library.json entry in origin/main yet: prepare a branch to put the skill into the repository', branch: null, base: 'origin/main' }]);
+  assert.deepEqual(JSON.parse(text(r).slice(text(r).indexOf('\n\n') + 2)).sections[0].agents, [{ name: 'reviewer', description: 'Reviews code', bindings: ['b_00000005'] }, { name: 'broken', description: null, bindings: [], errors: ['agents/broken/AGENT.md needs a frontmatter block (--- name, description ---)'] }]);
   const role = JSON.parse(text(r).slice(text(r).indexOf('\n\n') + 2)).sections[0].roles[0];
   assert.deepEqual(role.skillRefs, [
     { ref: 'private/notes', name: 'notes', kind: 'library', section: 'me', exists: true, status: 'loaded-once', alreadyOn: ['laptop'], conflictOn: [] },

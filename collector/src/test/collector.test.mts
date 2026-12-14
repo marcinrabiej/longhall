@@ -82,6 +82,30 @@ test('session metadata: title, first prompt, subagent from meta.json', async () 
   assert.equal(s1.cw5, 3000);
 });
 
+test('profile tagging (0.28.5): --profile-map tags the named sessions and their subagents, --profile the whole root', async () => {
+  const P = '22222222-2222-2222-2222-222222222222';
+  const m = await collect({ root, sinceMs: SINCE, machine: 'test', profileMap: { [P]: 'work' } });
+  const withSid = m.filter(r => 'sid' in r) as (MsgRecord | SessionRecord)[];
+  assert.ok(withSid.some(r => r.sid === P));
+  for (const r of withSid) assert.equal(r.profile, r.sid === P ? 'work' : undefined, `${r.t} ${r.sid}`);
+  assert.equal((m.find(r => r.t === 'stats') as StatsRecord).profile, undefined);
+  // the owner's records are the same as without a map
+  const plain = (await msgs()).filter(r => r.sid !== P).map(r => r.id).sort();
+  assert.deepEqual(m.filter((r): r is MsgRecord => r.t === 'msg' && !r.profile).map(r => r.id).sort(), plain);
+  const all = await collect({ root, sinceMs: SINCE, machine: 'test', profile: 'work' });
+  assert.ok(all.length > 0 && all.every(r => (r as any).profile === 'work'));
+  // the CLI reads the map from a file
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { execFileSync } = await import('node:child_process');
+  const dir = mkdtempSync(join(tmpdir(), 'lh-collect-'));
+  writeFileSync(join(dir, 'map.json'), JSON.stringify({ [P]: 'work' }));
+  const out = execFileSync(process.execPath, [join(here, '..', 'collect.mjs'), '--emit', '--since', '2026-01-01', '--machine', 'test', '--root', root, '--profile-map', join(dir, 'map.json')], { encoding: 'utf8' });
+  const lines = out.split('\n').filter(Boolean).map(l => JSON.parse(l));
+  assert.ok(lines.some(r => r.sid === P && r.profile === 'work'));
+  assert.ok(lines.filter(r => r.sid && r.sid !== P).every(r => r.profile === undefined));
+});
+
 test('cleanPrompt: commands, system reminders, caveat', () => {
   assert.equal(cleanPrompt('<command-message>nightly-review</command-message>\n<command-name>/nightly-review</command-name>'), '/nightly-review');
   assert.equal(cleanPrompt('<command-name>/triage</command-name><command-args>backlog</command-args>'), '/triage backlog');

@@ -149,3 +149,26 @@ for (const tool of ['claude', 'codex', 'antigravity'] as const) test(tool + ': l
   }
   if (tool === 'codex') await agent.dispatch(null, 'sessions.kill', { sessionId: recipe.sessionId });
 });
+
+test('shared instructions name skills by plain name: mapped like library IDs, ambiguous names point to the ID', async () => {
+  const { sessionSkills, skillInstructions } = await import('../sessionSkills.mjs');
+  const plain = join(root, 'plain');
+  put(join(plain, '.git/config'), '[remote "origin"]\n url = https://example.test/plain.git\n');
+  const launch = () => sessionSkills({ tool: 'codex', role: 'sample', ctx: agent.roleSkillCtx('codex', plain), sources: (agent as any).roleSources(), state, phase: 'start' });
+  put(join(plain, 'CLAUDE.md'), 'Use the `duplicate` skill. Run `npm test`.');
+  const snap = launch();
+  assert.deepEqual(snap.instructionsFrom, [join(plain, 'CLAUDE.md')]);
+  assert.deepEqual(snap.notes.filter(n => n.includes('unavailable')), []);
+  const text = skillInstructions(snap);
+  assert.match(text, /by its plain name or by a library ID/);
+  assert.ok(text.includes('"duplicate" = "example/duplicate" → '));
+  assert.ok(text.includes('"guide" = "example/guide" → '));
+  assert.doesNotMatch(text, /several copies/);
+  put(join(plain, '.claude/skills/duplicate/SKILL.md'), 'Repository copy with other content');
+  const both = skillInstructions(launch());
+  assert.match(both, /"duplicate" = "example\/duplicate" \(several copies share this name: use the ID\) → /);
+  assert.match(both, /"duplicate" = "repo:[^"]+\/duplicate" \(several copies share this name: use the ID\) → /);
+  assert.doesNotMatch(both, /"guide" = "example\/guide" \(several/);
+  put(join(plain, 'CLAUDE.md'), 'No skills here: `npm test`, `src/app.ts`.');
+  assert.deepEqual(launch().instructionsFrom, []);
+});

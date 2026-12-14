@@ -133,6 +133,51 @@ export function waitGroups(tree: MachineNode[]): WaitGroup[] {
 }
 export const waitCount = (groups: WaitGroup[]) => groups.reduce((n, g) => n + g.items.length, 0);
 
+/**
+ * 0.26.21: what was just answered on this phone, per session. The hub drops an answered request at once, but its
+ * session node keeps the terminal dialog of the same question until the hub's next refresh (1.5-6 s), and the phone
+ * reads the tree right after the answer: it then showed the question again as a new, fully expanded "Terminal question"
+ * card until its next poll. The same happened with a Codex form (the tree lists it a few seconds longer than the
+ * history). For ANSWER_GRACE_MS such a card stays the one collapsed line of the answer.
+ */
+export const ANSWER_GRACE_MS = 12_000;
+interface AnswerMark { text: string; at: number; dialog: string | null; form: string | null }
+const answerMarks = new Map<string, AnswerMark[]>();
+const dialogKey = (d: any): string | null => (d && (d.baseId || d.id)) || null;
+/** Remembers an answer: `session` is the node at the time of the answer (its terminal dialog), `form` an async form id. */
+export function noteAnswered(machine: string, sessionId: string, text: string, session?: Pick<SessionNode, 'dialog'> | null, form: string | null = null, now = Date.now()): void {
+  if (!sessionId) return;
+  const key = `${machine}/${sessionId}`;
+  const live = (answerMarks.get(key) ?? []).filter(a => now - a.at < ANSWER_GRACE_MS);
+  answerMarks.set(key, [...live, { text, at: now, dialog: dialogKey(session?.dialog), form }]);
+  if (answerMarks.size > 50) answerMarks.delete(answerMarks.keys().next().value as string);
+}
+/** The answer was refused (or not taken): its card comes back. */
+export function forgetAnswered(machine: string, sessionId: string, text: string): void {
+  const key = `${machine}/${sessionId}`;
+  const rest = (answerMarks.get(key) ?? []).filter(a => a.text !== text);
+  if (rest.length) answerMarks.set(key, rest); else answerMarks.delete(key);
+}
+export function clearAnswered(): void { answerMarks.clear(); }
+/**
+ * The answer line to show instead of a card that only echoes a question answered a moment ago; null = show the card.
+ * Never for a request (a new question is always shown), never for a dialog the agent reports as not taken
+ * (`expiredRequest`) and never for another dialog or form than the answered one.
+ */
+export function answeredEcho(item: WaitItem, now = Date.now()): string | null {
+  if (item.req || (item.kind !== 'dialog' && item.kind !== 'form')) return null;
+  const marks = (answerMarks.get(`${item.machine}/${item.sessionId}`) ?? []).filter(a => now - a.at < ANSWER_GRACE_MS);
+  if (!marks.length) return null;
+  if (item.kind === 'form') {
+    const open = item.session?.openFormIds;
+    return marks.find(a => a.form && (!open || open.includes(a.form)))?.text ?? null;
+  }
+  if (item.session?.expiredRequest) return null;
+  const shown = dialogKey(item.session?.dialog);
+  // an answer given while the tree had no dialog yet matches the first dialog seen after it
+  return marks.find(a => !a.form && (a.dialog ? a.dialog === shown : true))?.text ?? null;
+}
+
 /** Codex and Antigravity name the same actions differently: one label for the phone row. */
 const TOOL_LABELS: Record<string, string> = {
   apply_patch: 'Edit', exec: 'Code', view_image: 'Image', run_command: 'Bash', command: 'Bash', view_file: 'Read', read_file: 'Read',
@@ -338,6 +383,50 @@ export function extendLatest(prev: Entry[], next: Entry[], keep = KEEP_ENTRIES):
   const merged = [...prev.filter(e => e.line < first), ...next];
   return merged.length > keep ? merged.slice(-keep) : merged;
 }
+/**
+ * 0.26.21: a poll that brought nothing new keeps the list the view already shows (the same array), so the conversation
+ * is not built and rendered again every 5 s. `page` = how many of the newest entries the poll fetched; only those can
+ * differ, older lines never change.
+ */
+export function keepIfSame(prev: Entry[], merged: Entry[], page: number): Entry[] {
+  if (!prev.length || prev.length !== merged.length || prev[0].line !== merged[0].line) return merged;
+  const n = Math.max(1, Math.min(page, merged.length));
+  return JSON.stringify(prev.slice(-n)) === JSON.stringify(merged.slice(-n)) ? prev : merged;
+}
+/**
+ * 0.26.23: the phone asks only for the entries after the newest one it has (history?afterLine=), instead of reading
+ * the whole last page (about 100 kB) every 5 s. Lines never change once written, so what it has stays valid; a poll
+ * that brings nothing returns the same array and nothing renders. `add` comes oldest first.
+ */
+export function appendAfter(prev: Entry[], add: Entry[], keep = KEEP_ENTRIES): Entry[] {
+  const last = prev.length ? prev[prev.length - 1].line : 0;
+  const fresh = add.filter(e => e.line > last);
+  if (!fresh.length) return prev;
+  const merged = [...prev, ...fresh];
+  return merged.length > keep ? merged.slice(-keep) : merged;
+}
+/** How many entries one incremental read asks for; a full answer means the phone fell too far behind and reads the
+ *  last page the usual way (which closes the gap or starts the view anew). */
+export const AFTER_PAGE = 400;
+/** True when an incremental answer can be trusted: not a full page, and the transcript did not shrink or restart. */
+export function afterUsable(lastLine: number, r: { entries?: Entry[]; totalLines?: number }): boolean {
+  return Array.isArray(r.entries) && r.entries.length < AFTER_PAGE && (typeof r.totalLines !== 'number' || r.totalLines >= lastLine);
+}
+/** 0.26.23: how many of the newest entries a conversation shows at first; the rest waits behind "Load earlier". */
+export const SHOW_ENTRIES = 300;
+/**
+ * Index of the first entry to show. `fromLine` is the line the view showed first last time (null: no window yet).
+ * At the bottom the window follows the end and is cut back to SHOW_ENTRIES once it has grown by a third; scrolled up
+ * it only grows, so nothing moves under the reader.
+ */
+export function showFrom(entries: Entry[], fromLine: number | null, atBottom: boolean, show = SHOW_ENTRIES): number {
+  if (entries.length <= show) return 0;
+  const newest = entries.length - show;
+  if (fromLine == null) return newest;
+  let i = entries.findIndex(e => e.line >= fromLine);
+  if (i < 0) i = newest;
+  return atBottom && entries.length - i > show + Math.ceil(show / 3) ? newest : i;
+}
 /** True when the newest page starts after what the phone already has: older pages are needed to close the gap. */
 export function historyGap(prev: Entry[], next: Entry[], fullPage: boolean): boolean {
   return fullPage && prev.length > 0 && next.length > 0 && next[0].line > prev[prev.length - 1].line + 1;
@@ -345,10 +434,25 @@ export function historyGap(prev: Entry[], next: Entry[], fullPage: boolean): boo
 export const HISTORY_PAGE = 120;
 export const EARLIER_PAGE = 200;
 /** history?limit=N&beforeLine= (N capped at 400 by the device policy) */
-export function historyQuery(limit: number, beforeLine?: number | null): string {
+export function historyQuery(limit: number, beforeLine?: number | null, afterLine?: number | null): string {
   const n = Math.max(1, Math.min(400, Math.floor(limit)));
+  if (afterLine != null && afterLine > 0) return `?limit=${n}&afterLine=${Math.floor(afterLine)}`;
   return `?limit=${n}${beforeLine != null && beforeLine > 0 ? `&beforeLine=${Math.floor(beforeLine)}` : ''}`;
 }
+
+/** 0.26.23: the session list request the hub holds until something changes. */
+export interface TreeAnswer { machines?: MachineNode[]; version?: string; at?: string; unchanged?: boolean }
+export const TREE_WAIT_S = 15; // under the app's 20 s read timeout
+/** The device, name style, pins and coordinator are read this often (and at start, on resume, after an action). */
+export const SLOW_READS_MS = 60_000;
+/** A read still in flight after this long is given up on and the loop starts a new one. */
+export const STALLED_READ_MS = 40_000;
+/** A version the hub gave is used only in the shape the app's request policy lets through. */
+export function treeVersionOf(v: unknown): string | null { return typeof v === 'string' && /^[0-9a-f]{6,40}-[0-9a-f]{6,40}$/.test(v) ? v : null; }
+export function treeWait(version: string | null): string { return version ? `?version=${version}&wait=${TREE_WAIT_S}` : ''; }
+/** When to read the list next. A hub that holds the request is asked again at once, but not more often than every
+ *  1.5 s (a burst of changes is one read); a hub that does not is polled every 5 s as before 0.26.23. */
+export function nextReadIn(held: boolean, tookMs: number): number { return held ? Math.max(0, 1500 - Math.max(0, tookMs)) : 5000; }
 
 /** Why the composer cannot send now ('' = it can). */
 /** 0.25.8: the phone shows Offline only after the hub stayed unreachable this long (failed polls retry every 2 s). */

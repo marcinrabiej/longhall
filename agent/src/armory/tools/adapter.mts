@@ -22,6 +22,9 @@ export interface NodeToolAdapter {
   /** global skills directory */
   skillsDir(ctx: NodeCtx): string;
   skillsBackupRel: string;
+  /** 0.27.0: user-level agents (custom subagents) folder: one file per agent (agentfmt.AGENT_DIRS) */
+  agentsDir(ctx: NodeCtx): string;
+  agentsBackupRel: string;
   /** skill names that belong to the tool itself (static + found on the node): never written, adopted or removed */
   builtinSkills(ctx: NodeCtx): string[];
   detect(ctx: NodeCtx): ToolDetection;

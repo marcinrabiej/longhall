@@ -2,7 +2,7 @@
 // on RoutinePage) and order routines (cron -> order from a template, policies, run now, history).
 // 0.15.4: external routines (crontab, scheduler plugins) are gone - Longhall manages only its own routines.
 import { useEffect, useState } from 'react';
-import { CalendarClock, Gauge, Menu, Plus, Play, Pause, Pencil, Trash2, ChevronDown, ChevronRight, FlaskConical, ShieldAlert, FileText } from 'lucide-react';
+import { CalendarClock, Check, Gauge, Menu, Plus, Play, Pause, Pencil, Trash2, ChevronDown, ChevronRight, FlaskConical, ShieldAlert, FileText } from 'lucide-react';
 import { api } from '../api';
 import { onEvent, toast } from '../store';
 import { href } from '../router';
@@ -12,9 +12,10 @@ import { confirmDialog } from './Dialog';
 import { RoutineDialog } from './RoutineDialog';
 import { MODE_SHORT } from './SessionPanel';
 import { STATUS_LABEL } from './BoardPage';
-import { RUN_RESULT_CLS, RUN_RESULT_LABEL, awaitingApproval } from '../routines';
+import { RUN_RESULT_CLS, RUN_RESULT_LABEL } from '../routines';
 import { viewLimitsSummary } from '../routineLimits';
 import { RoleChip } from './RoleChip';
+import { awaitingFirst, routineApprovalLine, approveAllSummary, type ApproveOutcome } from '../bulkActions';
 
 export const RESULT_LABEL: Record<string, string> = RUN_RESULT_LABEL;
 const RESULT_CLS: Record<string, string> = RUN_RESULT_CLS;
@@ -231,8 +232,31 @@ function LonghallRoutines({ onMenu }: { onMenu: () => void }) {
   }, []); // eslint-disable-line
 
   const list = data ? [...data.routines].sort((a, b) => a.name.localeCompare(b.name)) : [];
-  const sessionRoutines = list.filter(r => r.kind === 'session' && r.session);
-  const orderRoutines = list.filter(r => !(r.kind === 'session' && r.session));
+  // 0.27.1 (owner, 8.12): routines awaiting approval on top, with Approve all
+  const { awaiting, rest } = awaitingFirst(list);
+  const sessionRoutines = rest.filter(r => r.kind === 'session' && r.session);
+  const orderRoutines = rest.filter(r => !(r.kind === 'session' && r.session));
+  const [approving, setApproving] = useState(false);
+  const approveAll = async () => {
+    const todo = awaiting.filter(r => r.approval);
+    const c = await confirmDialog({ title: `Approve the dispatcher's changes of ${todo.length} routine${todo.length === 1 ? '' : 's'}?`, warn: true, confirmLabel: 'Approve all',
+      body: <div data-testid="routines-approve-all-plan">
+        <ul style={{ margin: 0, paddingLeft: 18 }}>{todo.map(r => <li key={r.id}>{routineApprovalLine(r)}</li>)}</ul>
+        <div style={{ marginTop: 6 }}>Each routine will run its steps, allow rules and environment on its machine as your user, without asking - on its schedule and on "Run now". The changes are listed on each routine's page.</div>
+      </div> });
+    if (!c.ok) return;
+    setApproving(true);
+    const outs: ApproveOutcome[] = [];
+    try {
+      for (const r of todo) {
+        try { const x = await api<{ routine: RoutineView }>(`/api/routines/${r.id}/approve`, { body: { changedAt: r.approval!.changedAt } }); merge(x.routine); outs.push({ id: r.id, title: r.name, ok: true }); }
+        catch (e: any) { outs.push({ id: r.id, title: r.name, ok: false, reason: 'error', message: e.message }); }
+      }
+      const s = approveAllSummary(outs, 'routine');
+      toast(s.text, s.tone, 8000);
+      for (const l of s.left) toast(l, 'error', 12000);
+    } finally { setApproving(false); load(); }
+  };
   return (
     <section data-testid="longhall-routines">
       <div className="row rl-head">
@@ -244,6 +268,13 @@ function LonghallRoutines({ onMenu }: { onMenu: () => void }) {
       <p className="lead rl-lead">Cron{data?.tz ? <> (time zone <b>{data.tz}</b>)</> : null} starts a Longhall session with the routine's prompt file from the armory; order routines put an order from a template on the board instead. Before every run Longhall checks concurrency, a previous run still going and the usage limits.</p>
       <div className={cls('limit-line', data?.limit?.source === 'override' && 'override')} data-testid="routines-limit" data-source={data?.limit?.source || ''}><Gauge size={14} /> {data ? limitText(data.limit) : <span className="spinner" />}</div>
       {err && <div className="warn"><div>{err}</div></div>}
+      {awaiting.length > 0 && <div className="rl-await" data-testid="routines-awaiting">
+        <div className="rl-await-head"><ShieldAlert size={15} /><span className="grow"><b>{awaiting.length} routine{awaiting.length === 1 ? '' : 's'} awaiting your approval</b> <span className="faint">the dispatcher changed their steps, allow rules or environment; they are skipped until approved</span></span>
+          <button className="btn sm primary" disabled={approving} onClick={approveAll} data-testid="routines-approve-all">{approving ? <span className="spinner" /> : <Check size={13} />} Approve all</button></div>
+        <div className="rlist">
+          {awaiting.map(r => r.kind === 'session' && r.session ? <SessionRoutineCard key={r.id} r={r} onChange={merge} /> : <RoutineCard key={r.id} r={r} onChange={merge} onRemoved={drop} onEdit={x => setDlg({ routine: x })} />)}
+        </div>
+      </div>}
       <div className="rlist">
         {sessionRoutines.map(r => <SessionRoutineCard key={r.id} r={r} onChange={merge} />)}
         {orderRoutines.length > 0 && <h2 className="rl-sub">Order routines <span className="faint">put an order on the board</span></h2>}
@@ -263,20 +294,5 @@ export function RoutinesPage({ onMenu }: { onMenu: () => void }) {
   );
 }
 
-/**
- * 0.16.27: the number of routines with the dispatcher's changes awaiting the user's approval - the count on "Routines"
- * in the sidebar footer (two routines waited and nothing showed it, 13.11.2026). Refreshed on routine and notification
- * events (an approval request comes with a notification) and every 2 min.
- */
-export function useRoutinesAwaiting(): number {
-  const [n, setN] = useState(0);
-  useEffect(() => {
-    let alive = true;
-    const load = () => api<{ routines: RoutineView[] }>('/api/routines').then(r => { if (alive) setN(awaitingApproval(r.routines || [])); }, () => {});
-    load();
-    const off = onEvent(ev => { if (ev.type === 'routine' || ev.type === 'routine.removed' || ev.type === 'notify') load(); });
-    const t = setInterval(load, 120e3);
-    return () => { alive = false; off(); clearInterval(t); };
-  }, []);
-  return n;
-}
+// 0.26.23: useRoutinesAwaiting moved to ../routinesAwaiting (the sidebar needs it; this page loads on first use)
+export { useRoutinesAwaiting } from '../routinesAwaiting';

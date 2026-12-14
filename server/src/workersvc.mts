@@ -41,6 +41,7 @@ export class WorkerService {
       for (const name of this.db.workerTokensFor(machine, from)) this.bind(name, machine, s.sessionId);
     }
     this.alerts?.followClear(machine, sessions);
+    this.inbox()?.followClear(machine, sessions);
     // 0.25.5: links follow too (before, a link stayed on the old id and the peer was refused as "not a peer")
     const links = this.links();
     const next = followLinks(links, machine, sessions);
@@ -133,7 +134,10 @@ export class WorkerService {
     this.db.kvSet(LINKS_KEY, next.slice(-500));
     this.db.audit({ actor, machine: a.split('/')[0], sessionId: a.split('/').slice(1).join('/'), method: unlink ? 'peers.unlink' : 'peers.link', params: { peer: b }, ok: true });
     this.hub.emit('event', { type: 'peers', links: next });
-    return { links: next };
+    if (unlink) return { links: next };
+    // 0.27.6: a side without the team tool can receive but never send - say so, with the way to give it one
+    const noTeam = [a, b].filter(k => { const i = k.indexOf('/'); return this.hub.teamTool(k.slice(0, i), k.slice(i + 1)) === false; });
+    return noTeam.length ? { links: next, noTeam, warning: `${noTeam.join(' and ')} ${noTeam.length > 1 ? 'have' : 'has'} no team tool (started outside the hub, e.g. with the local longhall CLI): the link lets ${noTeam.length > 1 ? 'them' : 'it'} receive messages, but ${noTeam.length > 1 ? 'they' : 'it'} cannot send any - not to the linked session, not to the coordinator. A restart through the hub (sessions restart, confirm=true, only with the user's consent; same conversation) gives the team tool.` } : { links: next };
   }
 }
 

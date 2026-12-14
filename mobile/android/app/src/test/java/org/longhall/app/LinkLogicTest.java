@@ -32,6 +32,10 @@ public class LinkLogicTest {
         u.update(Arrays.asList(item("b")), 0, 30, true);
         p = u.update(Collections.emptyList(), 10000, 30, true); assertTrue(p.post.isEmpty() && p.cancel.isEmpty()); // answered at the desk: never rang
         assertTrue(LinkPoller.path(5, "abc", 30).contains("quiet=30&"));
+        // 0.26.23: every path the link builds must pass the app's own request policy (with quiet it did not)
+        for (String path : new String[]{LinkPoller.path(5, "abc", 30), LinkPoller.path(5, "abc", 0), LinkPoller.path(-1, null, 3600), LinkPoller.path(0, "s-1_x", 60, 0), LinkPoller.path(512, null, 0, 0)}) assertTrue(path, DevicePolicy.backgroundAllowed("GET", path));
+        assertFalse(DevicePolicy.backgroundAllowed("GET", "/api/devices/attention?after=5&quiet=30&x=1&wait=50"));
+        assertFalse(DevicePolicy.backgroundAllowed("GET", "/api/devices/attention?after=5&quiet=99999&wait=50"));
         assertTrue(!LinkPoller.path(5, "abc", 0).contains("quiet="));
         assertTrue(LinkPoller.path(5, "abc", 0, 0).endsWith("wait=0"));
         assertTrue(LinkPoller.path(5, "abc", 0).endsWith("wait=" + LinkPoller.WAIT_SEC));

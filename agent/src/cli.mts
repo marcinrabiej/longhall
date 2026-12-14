@@ -49,6 +49,8 @@ export class RpcClient {
 
 interface Parsed { pos: string[]; flags: Record<string, string | boolean>; rest: string[] }
 const BOOL = new Set(['to-tmux', 'json', 'all', 'force', 'confirm', 'no-follow', 'no-enter', 'rc', 'trust', 'restore-draft', 'always', 'noise', 'raw', 'no-rc', 'help', 'worktree', 'no-worktree', 'keep-worktree', 'take-over', 'refresh', 'diff']);
+/** 0.27.6: printed after `longhall create` when the session got no team tool (only the hub gives one) */
+const NO_TEAM_NOTE = 'longhall: note: this session has no team tool (longhall-team MCP): it can receive messages from other sessions but cannot send any, not even to the coordinator. Sessions that should talk to others are started through the hub (Longhall MCP sessions create, resumeFrom to continue a conversation) or the panel; a restart through the hub (sessions restart) gives an existing session the team tool.\n';
 
 // ---------- longhall-server REST client (armory commands work across nodes, so they go through the hub) ----------
 
@@ -195,6 +197,8 @@ const HELP = `longhall - Longhall agent CLI (socket ${sockPath()})
   longhall create --cwd DIR --name NAME [--tool claude|codex|antigravity] [--model M] [--effort E] [--mode MODE] [--role R] [--role-mode append|agent]
                (--tool codex: also [--sandbox S] [--approval P]; --role jarl without --cwd starts in the coordinator's home directory)
                [--worktree|--no-worktree] [--prompt "first message"] [--rc] [--trust] [--hooks FILE] [-- extra claude flags]
+               (a session started here has no team tool: it cannot message other sessions or the coordinator - start those
+               through the hub: Longhall MCP sessions create / restart, or the panel)
   longhall roles                             roles from rolesDir (model, effort, mode, worktree)
   longhall worktree <id> | worktree-remove <id> [--force]   session worktree (without --force only a clean one is removed)
   longhall set <id> [--effort E] [--mode MODE] [--model M] [--force] [--confirm]
@@ -336,13 +340,20 @@ export async function cli(argv: string[]): Promise<number> {
         if (tool === 'antigravity') {
           const ag: any = { tool: 'antigravity', cwd: where, name: str('name') || 'Antigravity', mode: str('mode') ?? 'default', model: str('model') ?? undefined, effort: str('effort') ?? undefined, role: str('role') ?? undefined };
           for (const k of Object.keys(ag)) if (ag[k] === undefined) delete ag[k];
-          out(await c.call('sessions.create', { recipe: ag, trust: true, prompt: str('prompt') }));
+          const res = await c.call('sessions.create', { recipe: ag, trust: true, prompt: str('prompt') });
+          out(res);
+          // 0.27.6: only the hub gives a session its team tool
+          if (!res?.workerMcp) process.stderr.write(NO_TEAM_NOTE);
           break;
         }
         const recipe: any = { cwd: where, name: str('name'), model: str('model') ?? null, effort: str('effort') ?? null, permissionMode: str('mode') ?? 'default', role: str('role') ?? null, roleMode: str('role-mode') ?? null, remoteControl: !!flags.rc, extraArgs: rest };
         if (flags.worktree) recipe.worktree = true;
         if (flags['no-worktree']) recipe.worktree = false;
-        out(await c.call('sessions.create', { recipe, trust: !!flags.trust, hooksSettings: str('hooks') ? resolvePath(str('hooks')!) : undefined, prompt: str('prompt') }));
+        const res = await c.call('sessions.create', { recipe, trust: !!flags.trust, hooksSettings: str('hooks') ? resolvePath(str('hooks')!) : undefined, prompt: str('prompt') });
+        out(res);
+        // 0.27.6: a session started here has no team tool (9.12.2026: Jarl resumed an order session with this command,
+        // linked it to the release session, and the session could not send it its handover)
+        if (!res?.workerMcp) process.stderr.write(NO_TEAM_NOTE);
         break;
       }
       case 'set': {

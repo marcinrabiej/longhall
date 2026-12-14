@@ -4,12 +4,12 @@
 // drivers against scripted TUIs (only /usage and /exit are ever submitted), probe guards and cleanup.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, existsSync } from 'node:fs';
+import { readFileSync, mkdtempSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { parseResetText, statuslineReadings, compactReadings, zonedToUtc, LimitReading, displayLabel, reconcile, windowSegment } from '../limits/model.mjs';
+import { parseResetText, statuslineReadings, compactReadings, zonedToUtc, LimitReading, displayLabel, reconcile, windowSegment, markRepeats } from '../limits/model.mjs';
 import { parseClaudeUsage, claudeSectionId, probeClaude } from '../limits/claude.mjs';
 import { parseAgyUsage, mergeScroll, scrollInfo, probeAntigravity } from '../limits/antigravity.mjs';
 import { codexSnapshotReadings, codexAppServerReadings } from '../limits/codex.mjs';
@@ -173,6 +173,41 @@ test('statusline: every rate_limits window is logged under limits, old fields ke
   assert.deepEqual(statuslineReadings({ ts: 'bad' }, 'hub'), []);
   // a scoped weekly key from a future Claude Code
   assert.equal(statuslineReadings({ ts: '2024-11-05T09:00:00Z', limits: { seven_day_fable: { used_percentage: 5, resets_at: 1731146400 } } }, 'hub')[0].limitId, 'anthropic:week:fable');
+});
+
+test('statusline 0.27.3: a line per change of the session, an idle session repeating its own value is not logged again', () => {
+  const st = mkdtempSync(join(tmpdir(), 'lh-sl-'));
+  // the format of 0.27.2 (a bare windows key) is read as no state
+  writeFileSync(join(st, 'rate-limits.last'), JSON.stringify({ seven_day: { used_percentage: 1, resets_at: 1731146400 } }));
+  const run = (sid: string, pct: number) => spawnSync(process.execPath, [STATUSLINE], { input: JSON.stringify({ session_id: sid, rate_limits: { seven_day: { used_percentage: pct, resets_at: 1731146400 } } }), encoding: 'utf8', env: { ...process.env, LONGHALL_STATE_DIR: st, CLAUDE_CONFIG_DIR: '' } });
+  run('idle', 19); run('busy', 77); run('idle', 19); run('busy', 77); run('busy', 78); run('idle', 19); run('other', 78);
+  const lines = readFileSync(join(st, 'rate-limits.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.deepEqual(lines.map(l => [l.session_id, l.seven_day_pct]), [['idle', 19], ['busy', 77], ['busy', 78], ['other', 78]]);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(st, 'rate-limits.last'), 'utf8')).sessions).sort(), ['busy', 'idle', 'other']);
+});
+
+test('0.27.3: idle sessions repeating their stale 19-37% (older statusline lines) are no reset in the middle of the week', () => {
+  // the sequence of 9 Dec 2026 with dates moved to November 2024: idle sessions i1-i3 on the hub repeat the values of
+  // their last request while the owner works at 75-81% on the Mac
+  const W = '2024-11-09T10:00:00.000Z';
+  const mk = (at: string, sid: string, pct: number, machine: string): LimitReading => ({ provider: 'anthropic', account: null, tool: 'claude', limitId: 'anthropic:week:all', label: 'w', models: [], window: { minutes: 10080, kind: 'week' }, usedPct: pct, resetsAt: W, source: { kind: 'statusline', machine, sessionId: sid }, at: `2024-11-05T${at}.000Z` });
+  const seq = [
+    mk('03:53:24', 'i1', 27, 'hub'), mk('04:06:17', 'i2', 37, 'hub'), mk('04:31:59', 'i3', 19, 'hub'), mk('05:11:00', 'a', 75, 'mac'),
+    mk('05:33:42', 'i3', 19, 'hub'), mk('05:48:38', 'i1', 27, 'hub'), mk('06:01:48', 'i2', 37, 'hub'), mk('07:04:59', 'h1', 76, 'hub'), mk('07:23:00', 'b', 77, 'mac'), mk('07:30:52', 'h2', 77, 'hub'),
+    mk('07:45:44', 'i3', 19, 'hub'), mk('07:46:05', 'i1', 27, 'hub'), mk('07:56:00', 'c', 79, 'mac'), mk('08:00:56', 'i2', 37, 'hub'), mk('08:04:11', 'b', 80, 'mac'),
+  ];
+  const marked = markRepeats(seq);
+  assert.deepEqual(marked.filter(r => r.repeat).map(r => [r.source.sessionId, r.at.slice(11, 19)]), [['i3', '05:33:42'], ['i1', '05:48:38'], ['i2', '06:01:48'], ['i3', '07:45:44'], ['i1', '07:46:05'], ['i2', '08:00:56']]);
+  for (const until of ['07:47:00', '08:01:00', '08:05:00']) {
+    const upTo = (rs: LimitReading[]) => rs.filter(r => r.at <= `2024-11-05T${until}.000Z`);
+    const byMachine = ['hub', 'mac'].flatMap(m => compactReadings(upTo(marked).filter(r => r.source.machine === m)));
+    const l = reconcile(byMachine, Date.parse(`2024-11-05T${until}.000Z`))[0];
+    assert.ok(l.usedPct! >= 77, `${until}: ${l.usedPct}`);
+    assert.equal(l.midReset, undefined);
+    // before 0.27.3 (no repeat marks) the same readings showed 27% and 37%
+    const old = reconcile(['hub', 'mac'].flatMap(m => compactReadings(upTo(seq).filter(r => r.source.machine === m))), Date.parse(`2024-11-05T${until}.000Z`))[0];
+    if (until !== '08:05:00') assert.ok(old.usedPct! < 40, `${until} old: ${old.usedPct}`);
+  }
 });
 
 test('compactReadings: per limit and window only the highest (earliest on a tie) and the newest reading', () => {
@@ -366,6 +401,19 @@ test('probeClaude: trust dialog answered Yes for the probe dir, /usage opened an
   assert.deepEqual(tty.submitted, ['/usage', '/exit']);
   assert.deepEqual(tty.keyLog.slice(0, 2), ['Down', 'Enter']);
   assert.equal(tty.state, 'exited');
+});
+
+test('probeClaude: a section that loads 2.5 s after the first is still read (0.27.3: Fable missing on a second account)', async () => {
+  const full = readFileSync(join(FIX, 'claude-usage.txt'), 'utf8');
+  // the screen without the Fable section first, as /usage showed it on the second account
+  const partial = full.split('\n').filter((_, i) => i < 10 || i > 12).join('\n');
+  const tty = new FakeClaude(full, false);
+  let shown = 0;
+  const capture = tty.capture.bind(tty);
+  tty.capture = async () => { const s = await capture(); if (tty.state !== 'usage') return s; return shown++ < 5 ? partial : full; };
+  const out = await probeClaude(tty, fakeEnv(), 'hub');
+  assert.deepEqual(out.readings.map(r => [r.limitId, r.usedPct]), [['anthropic:week:all', 20], ['anthropic:week:fable', 10]]);
+  assert.deepEqual(tty.submitted, ['/usage', '/exit']);
 });
 
 test('probeClaude: a screen that never shows the limits fails without readings and submits only /usage', async () => {

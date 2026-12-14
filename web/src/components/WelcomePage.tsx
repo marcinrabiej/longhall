@@ -3,7 +3,7 @@
 // computer (the join command from GET /api/onboarding) and a first session. Each step is marked done on the hub
 // (POST /api/onboarding {step, done}); Finish / Skip end it ({finish:true}), "Run setup again" reopens it. A hub
 // without /api/onboarding shows the steps without saving. Rules: ../onboarding.ts.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, CheckCircle2, Copy, ExternalLink, FolderGit2, Menu, Monitor, Plus, RefreshCw, RotateCcw, Smartphone, TriangleAlert } from 'lucide-react';
@@ -12,20 +12,11 @@ import { useStore, toast } from '../store';
 import { go } from '../router';
 import { cls } from '../util';
 import { AddMachineDialog } from './AddMachineDialog';
-import { engineBadge, joinCommand, progress, readyCount, validTarget, MOVE_HUB_COMMAND, moveHubWhere, getOnboarding, onboardingLoaded, setOnboarding, subscribeOnboarding } from '../onboarding';
+import { engineBadge, joinCommand, progress, readyCount, validTarget, MOVE_HUB_COMMAND, moveHubWhere, setOnboarding } from '../onboarding';
 import type { EnginesView, EngineStatus, Onboarding, StepId } from '../onboarding';
 
-/** The hub's setup state (null: not loaded yet, or a hub without onboarding). */
-export function useOnboarding(): { ob: Onboarding | null; loaded: boolean } {
-  const ob = useSyncExternalStore(subscribeOnboarding, getOnboarding);
-  const loaded = useSyncExternalStore(subscribeOnboarding, onboardingLoaded);
-  return { ob, loaded };
-}
-
-/** GET /api/onboarding into the shared state; a 404 (older hub) or any error = no onboarding. */
-export function loadOnboarding(): Promise<void> {
-  return api<Onboarding>('/api/onboarding').then(o => setOnboarding(o && typeof o === 'object' && o.steps ? o : null), () => setOnboarding(null));
-}
+export { useOnboarding, loadOnboarding } from '../onboardingState';
+import { useOnboarding, loadOnboarding } from '../onboardingState';
 
 // ---------- copy ----------
 

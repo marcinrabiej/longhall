@@ -132,3 +132,29 @@ test('own MCP loader: sh loads the env file and runs the command with its argume
   const out = execFileSync('/bin/sh', ['-c', 'set -a; . "$1"; set +a; shift; exec "$@"', 'sh', env, '/bin/sh', '-c', 'printf "%s|%s" "$PLAYWRIGHT_MCP_EXTENSION_TOKEN" "$0"', 'arg zero'], { encoding: 'utf8' });
   assert.equal(out, 'abc_def-1|arg zero');
 });
+
+test('0.28.1: a tool not signed in on a profile - which accounts have it signed in, and the refusal text', async () => {
+  const O = await import('../profileops.mjs');
+  if (!P.findProfile('guest-x')) P.createProfile('Guest X');
+  const calls: string[][] = [];
+  // the default profile is signed in to Antigravity and Codex; the new profile to neither
+  const run = async (_cmd: string, args: string[], env?: Record<string, string>) => {
+    calls.push(args);
+    const own = args.some(a => a.startsWith('--app_data_dir=')) || !!env?.CODEX_HOME?.includes('/profiles/');
+    if (args.includes('models')) return own ? { code: 1, stdout: 'Fetching available models...\n', stderr: 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.\n' } : { code: 0, stdout: 'gemini-x\tGemini X\n', stderr: '' };
+    return own ? { code: 1, stdout: '', stderr: 'Not logged in\n' } : { code: 0, stdout: '', stderr: 'Logged in using ChatGPT\n' };
+  };
+  const d = { claudePath: '/bin/claude', codexBin: '/bin/codex', codexHome: join(H, '.codex'), agyBin: '/bin/agy', run };
+  assert.equal((await O.toolLogin('guest-x', 'antigravity', d)).signedIn, false);
+  assert.equal((await O.toolLogin('default', 'antigravity', d)).signedIn, true);
+  assert.equal((await O.toolLogin('guest-x', 'codex', d)).signedIn, false);
+  const ok = await O.signedInProfiles('antigravity', d);
+  assert.deepEqual(ok.map(x => x.id), ['default']);
+  assert.ok(!calls.some(a => a.includes('auth')), 'only the asked tool is checked');
+  const msg = O.notSignedInMessage('antigravity', 'guest-x', 'mac', ok);
+  assert.match(msg, /^Account Guest X \(guest-x\) is not signed in to Antigravity on mac - no session was started\./);
+  assert.match(msg, /Antigravity works on mac on: \S.* \(default\)\. Pick one of these accounts, or sign this account in first: Settings > Accounts > Guest X > Antigravity > Sign in\./);
+  assert.match(O.notSignedInMessage('codex', 'guest-x', 'mac', []), /Codex is not signed in on any account of mac, or sign this account in first/);
+  // a profile list of the default one: the same three checks as before (Settings > Accounts)
+  assert.deepEqual((await O.profileLogins('default', { ...d, run: async () => ({ code: 127, stdout: '', stderr: 'ENOENT' }) })).map(l => l.tool), ['claude', 'codex', 'antigravity']);
+});

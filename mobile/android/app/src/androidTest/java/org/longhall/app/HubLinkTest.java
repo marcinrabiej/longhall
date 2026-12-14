@@ -66,6 +66,7 @@ public class HubLinkTest {
 
     @Test public void longPollPostsAndCancelsAlertsWithoutReplayingOldNotices() throws Exception {
         HubLink.store(context, true, 0);
+        HubLink.setDoneNotices(context, true); // "turn finished" notices are off unless turned on in Settings
         JSONObject credential = new JSONObject().put("hubUrl", origin).put("token", "synthetic-link-token");
         LinkPoller poller = new LinkPoller(context);
 
@@ -73,13 +74,16 @@ public class HubLinkTest {
         server.enqueue(new MockResponse().setBody("{\"cursor\":512,\"state\":\"s1\",\"items\":[" + item("perm:mac:req-1", "Bash: npm test") + "],\"notices\":[{\"id\":500,\"kind\":\"done\",\"title\":\"Old\",\"body\":\"old\",\"url\":\"#/s/mac/x\"}],\"app\":null}"));
         assertEquals(LinkPoller.Status.OK, poller.poll(credential, connections, 1000).status);
         RecordedRequest first = server.takeRequest();
-        assertEquals("/api/devices/attention?wait=50", first.getPath());
+        // 0.26.23: with "Quiet while at the computer" at its default (30 s) the link asks with quiet=30 (since 0.26.4)
+        assertEquals("/api/devices/attention?quiet=30&wait=50", first.getPath());
         assertEquals("Bearer synthetic-link-token", first.getHeader("Authorization"));
         assertEquals("GET", first.getMethod());
         StatusBarNotification alert = find("item:perm:mac:req-1");
         assertNotNull(alert);
         assertEquals(DeviceNotifications.NEEDS_YOU, alert.getNotification().getChannelId());
-        assertEquals("LONGHALL: Bash: npm test", alert.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString());
+        // the session is the alert's title, the request its text
+        assertEquals("LONGHALL", alert.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE).toString());
+        assertEquals("Bash: npm test", alert.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT).toString());
         assertEquals(Notification.VISIBILITY_PRIVATE, alert.getNotification().visibility);
         assertEquals("A Longhall session needs you", alert.getNotification().publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT).toString());
         assertNull(gone("notice:500"));
@@ -88,29 +92,32 @@ public class HubLinkTest {
         // Second poll: item answered (cancelled), a new notice arrives on `updates`.
         server.enqueue(new MockResponse().setBody("{\"cursor\":513,\"state\":\"s2\",\"items\":[],\"notices\":[{\"id\":513,\"kind\":\"done\",\"title\":\"LONGHALL\",\"body\":\"Turn finished\",\"url\":\"#/s/mac/f0801aea\"}],\"app\":null}"));
         assertEquals(LinkPoller.Status.OK, poller.poll(credential, connections, 2000).status);
-        assertEquals("/api/devices/attention?after=512&state=s1&wait=50", server.takeRequest().getPath());
-        assertNull(gone("item:perm:mac:req-1"));
+        assertEquals("/api/devices/attention?after=512&quiet=30&state=s1&wait=50", server.takeRequest().getPath());
+        // 0.25.6: an answered item's alert stays for the cancel grace (20 s), then the re-check removes it
+        assertNotNull(find("item:perm:mac:req-1"));
         StatusBarNotification notice = find("notice:513");
         assertNotNull(notice);
         assertEquals(DeviceNotifications.UPDATES, notice.getNotification().getChannelId());
         assertEquals(513, HubLink.cursor(context));
+        assertEquals(-1, poller.recheck(2000 + AttentionTracker.CANCEL_GRACE_MS));
+        assertNull(gone("item:perm:mac:req-1"));
         assertTrue(HubLink.posted(context).isEmpty());
 
         // A delayed item waits for its delay, then the re-check posts it.
         HubLink.store(context, true, 30);
         server.enqueue(new MockResponse().setBody("{\"cursor\":513,\"state\":\"s3\",\"items\":[" + item("q:mac:2", "Pick a plan") + "],\"notices\":[]}"));
-        LinkPoller.Outcome delayed = poller.poll(credential, connections, 10_000);
+        LinkPoller.Outcome delayed = poller.poll(credential, connections, 30_000);
         server.takeRequest();
-        assertEquals(40_000, delayed.nextCheckAt);
+        assertEquals(60_000, delayed.nextCheckAt);
         assertNull(gone("item:q:mac:2"));
-        assertEquals(-1, poller.recheck(40_000));
+        assertEquals(-1, poller.recheck(60_000));
         assertNotNull(find("item:q:mac:2"));
 
         // Revoked device: 401 is reported so the service clears the credential and stops.
         server.enqueue(new MockResponse().setResponseCode(401).setBody("{\"error\":{\"code\":\"UNAUTHORIZED\"}}"));
-        assertEquals(LinkPoller.Status.UNAUTHORIZED, poller.poll(credential, connections, 50_000).status);
+        assertEquals(LinkPoller.Status.UNAUTHORIZED, poller.poll(credential, connections, 70_000).status);
         server.enqueue(new MockResponse().setResponseCode(404).setBody("{}"));
-        assertEquals(LinkPoller.Status.ERROR, poller.poll(credential, connections, 50_000).status);
+        assertEquals(LinkPoller.Status.ERROR, poller.poll(credential, connections, 70_000).status);
         assertEquals(5, server.getRequestCount());
     }
 

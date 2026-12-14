@@ -3,7 +3,7 @@
 // conversation index, and the adapter's inventory and control on a scripted tmux.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, symlinkSync, copyFileSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, symlinkSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,8 @@ import { normalizeAgyStep, readAgyHistory, agyUsage, userText, pairSteps } from 
 import { rowToConversation, sqliteTime, workspaceOf, listAgyConversations } from '../antigravity/summaries.mjs';
 import { AgyAdapter, agyConfig, AgyTmux, parseAgyModels, agySetupScreen } from '../antigravity/adapter.mjs';
 
+// an empty account registry: the machine's own profiles (and their agy conversations) never leak into the adapter list
+process.env.LONGHALL_CONFIG_DIR = mkdtempSync(join(tmpdir(), 'longhall-agy-cfg-'));
 const FIX = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'test-fixtures', 'agy');
 const fx = (n: string) => readFileSync(join(FIX, n), 'utf8');
 const CONV = '00000000-0000-4000-8000-000000000001';
@@ -547,6 +549,9 @@ test('panel decisions: real agy dialogs get one-time Allow and Deny; "always" an
   assert.equal(auto.status?.mode, 'auto', 'the mode stays known while a dialog is open');
   const file = dlg(['work/new.txt  +1', '  1  +  x', 'Allow creation of this file?'], ['Yes, allow creation', 'No, deny creation'], 'Gemini 3.8 Flash · low');
   assert.deepEqual(labels(file), [['yes', 'Yes, allow creation'], ['no', 'No, deny creation']]);
+  const edit = dlg(['/Users/u/.gemini/config/mcp_config.json  +7', '   6  +      },', '   7  +      "ga4": {', 'Accept this file edit?'], ['1. Yes, accept this change', '2. No, reject this change'], 'auto · Gemini 4 Neon · high');
+  assert.deepEqual(labels(edit), [['yes', 'Yes, accept this change'], ['no', 'No, reject this change']], '0.28.7: an edit of an existing file');
+  assert.deepEqual(labels(dlg(['Accept this file edit?'], ['1. Yes, accept this change', '2. No, reject this change'])), [], 'no file and diff on the card: no buttons');
   assert.equal(file.status?.mode, 'default');
   const mcp = dlg(['server/tool', 'Allow calling this tool?'], ['1. Yes, allow tool call', "2. Yes, and always allow tool 'server/tool' in this conversation", '3. No, deny tool call', "4. No, and always deny tool 'server/tool' in this conversation"]);
   assert.deepEqual(labels(mcp), [['yes', 'Yes, allow tool call'], ['session', "Yes, and always allow tool 'server/tool' in this conversation"], ['no', 'No, deny tool call']]);
@@ -708,6 +713,54 @@ test('0.16.13: extra workspace directories (--add-dir) - validated, deduplicated
   assert.equal(agySetupScreen('Sign in to continue\n  1. Google account')?.kind, 'login');
   assert.match(agySetupScreen('Select your color theme')!.reason, /run `agy` once in a terminal/);
   assert.equal(agySetupScreen('  ▄▀▀      ▀▀▄\n────────\n> Read the file TASK.md\n● Used ReadFile'), null);
+});
+
+// agy 1.5 on a profile without a login (captured 2026-12-10, profile without a token)
+const AGY_LOGIN = '     ▄▀▀▄\n    ▀▀▀▀▀▀\n   ▀▀▀▀▀▀▀▀\n  ▄▀▀    ▀▀▄\n ▄▀▀      ▀▀▄\n Welcome to the Antigravity CLI. You are currently not signed in.\n Select login method:\n > 1. Google OAuth\n   2. Use a Google Cloud project\n   ↑/↓ Navigate · enter Select';
+
+test('0.28.1: a profile without an agy login - the sign-in screen is recognized, the session is not left waiting, create is refused', async () => {
+  assert.equal(agySetupScreen(AGY_LOGIN)?.kind, 'login');
+  const { a, st, dir } = adapter(AGY_LOGIN);
+  await assert.rejects(a.create({ recipe: { tool: 'antigravity', cwd: tmpdir(), name: 'Agy signed out' } }), (e: any) => {
+    assert.match(e.message, /not signed in on account default - no session was started/);
+    assert.deepEqual([e.data.notSignedIn, e.data.tool, e.data.profile], [true, 'antigravity', 'default']);
+    return true;
+  });
+  assert.ok(st.log.some(x => x[0] === 'kill-session' && x[1] === 'longhall-agy-signed-out'), 'its tmux session is closed');
+  assert.ok(!st.sessions.has('longhall-agy-signed-out'));
+  const left = readdirSync(join(dir, 'antigravity', 'sessions')).filter(f => f.endsWith('.json'));
+  assert.deepEqual(left, [], 'no recipe is left behind');
+  assert.ok(!(await a.list()).some(s => s.name === 'Agy signed out'));
+});
+
+test('0.28.2: the sign-in screen while agy renews an expired token is not a missing login; agy models decides before a refusal', async () => {
+  // a) the screen shows for a few reads (token renewal), then the input box: the session starts
+  {
+    const { a, st } = adapter(AGY_LOGIN);
+    let reads = 0;
+    const cap = (a as any).deps.tmux.captureEsc;
+    (a as any).deps.tmux.captureEsc = async (...x: any[]) => (++reads > 12 ? box('') : cap(...x));
+    const res: any = await a.create({ recipe: { tool: 'antigravity', cwd: tmpdir(), name: 'Agy renewing' } });
+    assert.equal(res.started, true);
+    assert.ok(!st.log.some(x => x[0] === 'kill-session'));
+  }
+  // b) the screen stays, but agy models says signed in: not refused, the session is kept for the terminal
+  {
+    const { a, st } = adapter(AGY_LOGIN);
+    const asked: string[] = [];
+    (a as any).deps.signedIn = async (p: string) => { asked.push(p); return true; };
+    const res: any = await a.create({ recipe: { tool: 'antigravity', cwd: tmpdir(), name: 'Agy stuck' } });
+    assert.equal(res.started, false);
+    assert.equal(res.needsSetup, undefined);
+    assert.deepEqual(asked, ['default'], 'asked once');
+    assert.ok(!st.log.some(x => x[0] === 'kill-session'));
+  }
+  // c) the screen stays and agy models says not signed in: refused
+  {
+    const { a } = adapter(AGY_LOGIN);
+    (a as any).deps.signedIn = async () => false;
+    await assert.rejects(a.create({ recipe: { tool: 'antigravity', cwd: tmpdir(), name: 'Agy out' } }), /not signed in/);
+  }
 });
 
 test('0.16.13: a status line with a notice at the end ("AI: Out of credits") still gives the mode', () => {

@@ -8,6 +8,7 @@ import { LoadedArmory, DesiredNode, NodeMapping, Binding, BindingTarget as Model
 import { TOOL_META, TOOL_IDS, appliesTo } from '../../../agent/src/armory/toolmeta.mjs';
 import { validGlob } from '../../../agent/src/armory/teams.mjs';
 import { sha256, stableStringify, serializeJson } from '../../../agent/src/armory/util.mjs';
+import { ANTIGRAVITY_BUILTIN_AGENTS } from '../../../agent/src/armory/agentfmt.mjs';
 import { randomBytes } from 'node:crypto';
 
 /** 0.23.0: the record type lives in the shared model (bindings.json drives the deploy); `project` targets are kept, not delivered yet. */
@@ -68,7 +69,18 @@ export function deriveBindings(armories: LoadedArmory[], nodes: string[]): Libra
   return [...groups.values()].map(b => ({ ...b, machines: b.machines.sort() }));
 }
 
-/** Every place the bindings put something: `node|place|name` -> the section and content that land there. */
+/**
+ * 0.27.0: the place key of a library agent in one tool on a node (`node|<tool>|agent:<name>`): next to the skill places
+ * `node|<tool>|<skill>` without a clash (a skill name has no colon).
+ */
+export const agentPlaceKey = (node: string, tool: string, name: string) => `${node}|${tool}|agent:${name}`;
+/** 0.27.0: does a bound agent reach this tool (no errors, its longhall.json allows the tool, not an Antigravity built-in name)? */
+export const agentReaches = (ag: LoadedArmory['agents'][string] | undefined, tool: string, name: string) => !!ag && !ag.errors.length && appliesTo(ag.meta, tool) && !(tool === 'antigravity' && ANTIGRAVITY_BUILTIN_AGENTS.includes(name));
+
+/**
+ * Every place the bindings put something: `node|place|name` -> the section and content that land there. 0.27.0:
+ * agents with target all as `node|<tool>|agent:<name>` -> `section:hash` (only the tools the deploy renders them for).
+ */
 export function expandBindings(bindings: LibraryBinding[], armories: LoadedArmory[]): Map<string, string> {
   const out = new Map<string, string>();
   const by = new Map(armories.map(a => [a.name, a]));
@@ -80,6 +92,11 @@ export function expandBindings(bindings: LibraryBinding[], armories: LoadedArmor
     for (const node of b.machines) {
       if (b.item.kind === 'role') {
         if (b.target.type === 'all') out.set(`${node}|role|${b.item.name}`, a.name);
+        continue;
+      }
+      if (b.item.kind === 'agent') {
+        const ag = a.agents?.[b.item.name];
+        if (b.target.type === 'all') for (const t of b.tools) if (agentReaches(ag, t, b.item.name)) out.set(agentPlaceKey(node, t, b.item.name), `${a.name}:${ag!.hash}`);
         continue;
       }
       if (b.target.type === 'directories') { out.set(`${node}|plugin:${a.name}|${b.item.name}`, a.name); continue; }
@@ -115,6 +132,7 @@ export function desiredPlaces(desired: Record<string, DesiredNode>, armories: Lo
   const by = new Map(armories.map(a => [a.name, a]));
   for (const [node, d] of Object.entries(desired)) {
     for (const t of TOOL_META) for (const s of d.tools?.[t.id]?.skills || []) out.set(`${node}|${t.id}|${s.name}`, `${s.armory}:${s.hash}`);
+    for (const t of TOOL_META) for (const g of d.tools?.[t.id]?.agents || []) out.set(agentPlaceKey(node, t.id, g.name), `${g.armory}:${g.hash}`);
     for (const x of d.dirs) {
       if (x.rel.startsWith('roles/')) out.set(`${node}|role|${x.rel.slice(6)}`, x.armory);
       else if (x.rel.startsWith('marketplaces/')) {
@@ -148,6 +166,8 @@ export function deliveryPlaces(desired: Record<string, DesiredNode>): Map<string
   const out = new Map<string, string>();
   for (const [node, d] of Object.entries(desired)) {
     for (const t of TOOL_META) for (const s of d.tools?.[t.id]?.skills || []) out.set(`${node}|${t.id}|${s.name}`, `${s.armory}:${s.hash}`);
+    // 0.27.0: agents as rendered for the tool (contentHash: what lands in the file)
+    for (const t of TOOL_META) for (const g of d.tools?.[t.id]?.agents || []) out.set(agentPlaceKey(node, t.id, g.name), `${g.armory}:${g.contentHash}`);
     for (const x of d.dirs) out.set(`${node}|dir|${x.rel}`, `${x.armory}:${x.hash}`);
   }
   return out;
@@ -174,6 +194,8 @@ export function mirrorEdits(home: LoadedArmory, bindings: LibraryBinding[], mach
   const edits: MirrorEdit[] = [];
   const notes: string[] = [];
   const all = bindings.filter(b => b?.target?.type === 'all' && b.item?.section === home.name);
+  // 0.27.0: node lists cannot express agents, and a hub before 0.27.0 refuses a bindings.json that names one
+  if (bindings.some(b => b?.item?.kind === 'agent')) notes.push('rollback mirror: agents have no node list - a hub before 0.27.0 refuses this bindings.json (BAD_BINDINGS) until the agent bindings are removed');
   const nodes = [...new Set([...machines, ...Object.keys(home.nodes), ...all.flatMap(b => b.machines || [])])].sort();
   const skillNames = Object.keys(home.skills).sort();
   const roleNames = Object.keys(home.roles).sort();
@@ -324,6 +346,15 @@ export function buildLibrary(input: { armories: LoadedArmory[]; desired: Record<
       source: s.meta && typeof s.meta === 'object' && s.meta.source && typeof s.meta.source === 'object' ? s.meta.source : null,
       bindings: bindings.filter(b => b.item.section === a.name && b.item.kind === 'skill' && b.item.name === name).map(b => b.id),
       copies: copiesOf(name, s.hash, projects),
+    })),
+    // 0.27.0: agents (agents/<name>/AGENT.md), the same fields as a skill plus why it cannot be delivered (errors)
+    agents: Object.entries(a.agents || {}).sort(([x], [y]) => x.localeCompare(y)).map(([name, g]) => ({
+      name, description: g.description, hash: g.hash, files: g.files.length,
+      source: g.meta && typeof g.meta === 'object' && g.meta.source && typeof g.meta.source === 'object' ? g.meta.source : null,
+      bindings: bindings.filter(b => b.item.section === a.name && b.item.kind === 'agent' && b.item.name === name).map(b => b.id),
+      // hand-made copies in project folders are not scanned for agents (GET /api/armory/library/project-agents lists them)
+      copies: [] as LibraryCopy[],
+      errors: g.errors,
     })),
     roles: Object.keys(a.roles).sort().map(name => {
       const y = roleMeta(a, name);

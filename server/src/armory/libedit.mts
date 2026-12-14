@@ -5,11 +5,13 @@
 import { LoadedArmory, Binding, TreeFile, PROJECT_MODES } from '../../../agent/src/armory/model.mjs';
 import { TOOL_META, TOOL_IDS, appliesTo, itemTool } from '../../../agent/src/armory/toolmeta.mjs';
 import { sha256, stableStringify } from '../../../agent/src/armory/util.mjs';
+import { parseAgentItem, AGENT_DIRS } from '../../../agent/src/armory/agentfmt.mjs';
 import { newBindingId } from './library.mjs';
 
 // ---------- bindings operations ----------
 
-export type OpItem = { section: string; kind: 'skill' | 'role'; name: string };
+/** 0.27.0: kind agent (agents/<name>/AGENT.md) behaves like skill: per-tool switches, project modes link and repo. */
+export type OpItem = { section: string; kind: 'skill' | 'role' | 'agent'; name: string };
 export type OpTarget = { type: 'all' } | { type: 'project'; project: string; mode?: 'link' | 'repo' };
 export type BindingOp =
   | { op: 'set'; item: OpItem; target: OpTarget; machine: string; on: boolean; tools?: string[] }
@@ -37,9 +39,10 @@ const sameItem = (b: Binding, it: OpItem) => b?.item?.section === it.section && 
 const toolOrder = (ts: Iterable<string>) => TOOL_IDS.filter(t => [...ts].includes(t)) as string[];
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x));
 
-/** Tools a new binding of the item gets by default: every tool for a role; for a skill every tool its metadata allows. */
+/** Tools a new binding of the item gets by default: every tool for a role; for a skill or an agent every tool its metadata allows. */
 export function defaultTools(it: OpItem, armories: LoadedArmory[]): string[] {
   if (it.kind === 'role') return [...TOOL_IDS];
+  if (it.kind === 'agent') { const ag = armories.find(a => a.name === it.section)?.agents?.[it.name]; return TOOL_META.filter(t => appliesTo(ag?.meta, t.id)).map(t => t.id as string); }
   const s = armories.find(a => a.name === it.section)?.skills[it.name];
   return TOOL_META.filter(t => appliesTo(s?.meta, t.id) && !t.builtinSkills.includes(it.name)).map(t => t.id as string);
 }
@@ -47,8 +50,8 @@ export function defaultTools(it: OpItem, armories: LoadedArmory[]): string[] {
 function parseItem(x: any): OpItem | string {
   if (!x || typeof x !== 'object') return 'item: {section, kind, name}';
   if (typeof x.section !== 'string' || !x.section) return 'item.section: an armory name';
-  if (x.kind !== 'skill' && x.kind !== 'role') return 'item.kind: "skill" or "role"';
-  if (typeof x.name !== 'string' || !x.name) return 'item.name: a skill or role name';
+  if (x.kind !== 'skill' && x.kind !== 'role' && x.kind !== 'agent') return 'item.kind: "skill", "role" or "agent"';
+  if (typeof x.name !== 'string' || !x.name) return 'item.name: a skill, role or agent name';
   return { section: x.section, kind: x.kind, name: x.name };
 }
 function parseTarget(x: any, withMode: 'optional' | 'required'): OpTarget | string {
@@ -85,7 +88,8 @@ export function applyBindingOps(data: any, ops: unknown, env: OpEnv): { data: an
   if (!Array.isArray(ops) || !ops.length || ops.length > MAX_OPS) return { data: next, results, changed: false, errors: [`ops: 1 to ${MAX_OPS} operations (${BINDING_OPS.join(', ')})`] };
   const by = new Map(env.armories.map(a => [a.name, a]));
   const taken = () => recs.map(b => b?.id).filter(Boolean);
-  const exists = (it: OpItem) => { const a = by.get(it.section); return !!a && !!(it.kind === 'skill' ? a.skills : a.roles)[it.name]; };
+  const exists = (it: OpItem) => { const a = by.get(it.section); return !!a && !!(it.kind === 'skill' ? a.skills : it.kind === 'role' ? a.roles : (a.agents || {}))[it.name]; };
+  const metaFile = (it: OpItem) => `${it.kind === 'agent' ? 'agents' : 'skills'}/${it.name}/longhall.json`;
   const missing = (it: OpItem) => by.has(it.section) ? `section ${it.section} has no ${it.kind} ${JSON.stringify(it.name)}` : `unknown section ${JSON.stringify(it.section)} (armories: ${[...by.keys()].join(', ') || 'none'})`;
   const unknownProject = (p: string) => (env.projects && !env.projects.has(p) ? `unknown project ${p} (not in the projects registry)` : null);
   const drop = (b: Binding) => { const i = recs.indexOf(b); if (i >= 0) recs.splice(i, 1); };
@@ -159,17 +163,17 @@ export function applyBindingOps(data: any, ops: unknown, env: OpEnv): { data: an
       // a new place takes the tools of the item's other bindings (the TOOLS switches are per item), else the defaults
       const sibling = matches[0] || recs.find(b => sameItem(b, it) && ['all', 'project'].includes((b.target as any)?.type) && Array.isArray(b.tools) && b.tools.length);
       const want = tools ?? (sibling?.tools ? toolOrder(sibling.tools) : defaultTools(it, env.armories));
-      if (!want.length) { errors.push(`${at}: no tool can take ${itemLabel(it)} (skills/${it.name}/longhall.json excludes every tool)`); return; }
+      if (!want.length) { errors.push(`${at}: no tool can take ${itemLabel(it)} (${metaFile(it)} excludes every tool)`); return; }
       const p = place(it, t, o.machine, want, modeOf);
       res(p.created ? 'created' : 'extended', [p.id], `${where}: on (${want.join(', ')})`);
       return;
     }
     if (o.op === 'tool') {
-      if (it.kind !== 'skill') { errors.push(`${at}: a role is picked per session in every tool - its bindings have no tool switch`); return; }
+      if (it.kind === 'role') { errors.push(`${at}: a role is picked per session in every tool - its bindings have no tool switch`); return; }
       if (!(TOOL_IDS as string[]).includes(o.tool)) { errors.push(`${at}: tool: one of ${TOOL_IDS.join(', ')}`); return; }
       if (typeof o.on !== 'boolean') { errors.push(`${at}: on: true or false`); return; }
-      const s = by.get(it.section)?.skills[it.name];
-      if (o.on && s && !appliesTo(s.meta, o.tool)) { errors.push(`${at}: skills/${it.name}/longhall.json excludes ${o.tool} - change the skill's tools there first`); return; }
+      const s = it.kind === 'agent' ? by.get(it.section)?.agents?.[it.name] : by.get(it.section)?.skills[it.name];
+      if (o.on && s && !appliesTo(s.meta, o.tool)) { errors.push(`${at}: ${metaFile(it)} excludes ${o.tool} - change the ${it.kind}'s tools there first`); return; }
       const mine = recs.filter(b => sameItem(b, it) && ((b.target as any)?.type === 'all' || (b.target as any)?.type === 'project') && Array.isArray(b.tools));
       if (!mine.length) { errors.push(`${at}: ${itemLabel(it)} has no bindings - tick a machine first`); return; }
       const ids: string[] = [];
@@ -244,13 +248,21 @@ export function licenceOf(files: TreeFile[]): { files: string[]; kinds: LicenceK
 
 // ---------- pending list ----------
 
+/** 0.27.0: the project folders of library agents (.claude/agents, .codex/agents, .agents/agents). */
+export const AGENT_PROJECT_DIRS: string[] = Object.values(AGENT_DIRS).map(d => d.project);
+/** 0.27.0: is a library-project change (or a project place) one of a library agent rather than a skill? */
+export const isAgentPlace = (place: { dir?: string; kind?: string } | null | undefined) => !!place && (place.kind === 'agent' || AGENT_PROJECT_DIRS.includes(String(place.dir)));
+
 /**
- * The library row a pending change belongs to: `skill:<section>/<name>` or `role:<section>/<name>`, null for changes
- * that are not library items (rules, MCP servers, settings, guards, team plugins). `skillSection` / `roleSection`
- * name the section the deploy takes the item from (or, for a removal, a section that has it).
+ * The library row a pending change belongs to: `skill:<section>/<name>`, `role:<section>/<name>` or (0.27.0)
+ * `agent:<section>/<name>`, null for changes that are not library items (rules, MCP servers, settings, guards, team
+ * plugins). `skillSection` / `roleSection` / `agentSection` name the section the deploy takes the item from (or, for a
+ * removal, a section that has it). Agent item ids: agent:<n>, codex-agent:<n>, antigravity-agent:<n>.
  */
-export function libraryKeyOf(c: { item: string; kind?: string; place?: { section: string; name: string } }, skillSection: (tool: string, name: string) => string | null, roleSection: (name: string) => string | null): string | null {
-  if (c.kind === 'library-project' && c.place) return `skill:${c.place.section}/${c.place.name}`;
+export function libraryKeyOf(c: { item: string; kind?: string; place?: { section: string; name: string; dir?: string; kind?: string } }, skillSection: (tool: string, name: string) => string | null, roleSection: (name: string) => string | null, agentSection: (tool: string, name: string) => string | null = () => null): string | null {
+  if (c.kind === 'library-project' && c.place) return `${isAgentPlace(c.place) ? 'agent' : 'skill'}:${c.place.section}/${c.place.name}`;
+  const ag = parseAgentItem(c.item);
+  if (ag) { const s = agentSection(ag.tool, ag.name); return s ? `agent:${s}/${ag.name}` : null; }
   if (c.item.startsWith('dir:roles/')) { const n = c.item.slice('dir:roles/'.length); const s = roleSection(n); return s ? `role:${s}/${n}` : null; }
   const it = itemTool(c.item);
   if (it.kind === 'skill' && it.name) { const s = skillSection(it.tool, it.name); return s ? `skill:${s}/${it.name}` : null; }

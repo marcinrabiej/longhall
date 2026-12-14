@@ -265,10 +265,17 @@ export function withoutSessionFlags(args: string[]): string[] {
  * routine run's environment (0.15.1) follows as `K=V` operands of env(1) - each one shell-quoted as a whole, so values
  * with spaces, quotes or `$` reach the process literally (no expansion).
  */
+/** environment every Claude Code session gets before the recipe's own (0.28.3) */
+export const SESSION_ENV: Readonly<Record<string, string>> = Object.freeze({ CLAUDE_CODE_THINKING_DISPLAY_UPDATES: '0' });
+
 export function buildCommand(r: Recipe, o: BuildOpts): string {
   // 0.24.0: the profile's config dir (its own login); the default profile never sets one (its Keychain item is keyed by
   // the variable's absence) and drops one the agent may have inherited
-  const env = Object.entries({ ...(r.env || {}), ...profileEnv(r.profile, 'claude') }).map(([k, v]) => `${k}=${v}`);
+  // 0.28.3: CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 - by default Claude Code asks the API for the "updates" thinking
+  // display, in which the text Claude writes between tool calls (an explanation right before a question, a draft before
+  // a permission request) comes back as a one-line summary ("... · summary"): the full text reached neither the terminal
+  // nor the transcript, so the panel showed one sentence above the form (10.12.2026). A recipe's env may set it back.
+  const env = Object.entries({ ...SESSION_ENV, ...(r.env || {}), ...profileEnv(r.profile, 'claude') }).map(([k, v]) => `${k}=${v}`);
   return ['env', '-u', 'CLAUDE_CODE_OAUTH_TOKEN', '-u', 'CLAUDE_CONFIG_DIR', ...env, o.claudePath, ...buildClaudeArgs(r, o)].map(shQuote).join(' ');
 }
 

@@ -33,6 +33,8 @@ export const codex: NodeToolAdapter = {
   rulesBackupRel: '.codex/AGENTS.md',
   skillsDir: ctx => join(home(ctx), 'skills'),
   skillsBackupRel: '.codex/skills',
+  agentsDir: ctx => join(home(ctx), 'agents'),
+  agentsBackupRel: '.codex/agents',
   builtinSkills: () => toolMeta('codex').builtinSkills,
   detect: ctx => ({ installed: existsSync(home(ctx)), detail: existsSync(home(ctx)) ? null : 'no ~/.codex on this node', home: home(ctx), homeExists: existsSync(home(ctx)) }),
   mcp: {

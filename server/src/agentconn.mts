@@ -248,17 +248,39 @@ export class AgentConnection extends EventEmitter {
   /** Immediate connection attempt (e.g. requested from the UI). */
   kick() { if (this.status === 'offline' && !this.stopped) { if (this.retryTimer) clearTimeout(this.retryTimer); this.retryTimer = null; this.retryMs = this.opts.reconnectMinMs; this.connect(); } }
 
+  /**
+   * 0.26.25 (owner, 7.12: the panel "disconnected" while the network was fine): bytes the agent sent, per method (answers)
+   * and per notification, since the last takeTraffic(). Everything shares one ssh connection with the panel, so a few
+   * MB of answers stall the panel's requests for seconds; the hub logs the top methods every 10 min.
+   */
+  private traffic = new Map<string, { n: number; bytes: number }>();
+  private trafficFrom = Date.now();
+  private count(key: string, bytes: number) {
+    const t = this.traffic.get(key);
+    if (t) { t.n++; t.bytes += bytes; } else this.traffic.set(key, { n: 1, bytes });
+  }
+  /** The counted traffic since the last call (the counters start again). */
+  takeTraffic(now = Date.now()): { sinceMs: number; total: number; top: { key: string; n: number; bytes: number }[] } {
+    const top = [...this.traffic.entries()].map(([key, v]) => ({ key, ...v })).sort((a, b) => b.bytes - a.bytes);
+    const res = { sinceMs: now - this.trafficFrom, total: top.reduce((s, t) => s + t.bytes, 0), top };
+    this.traffic = new Map(); this.trafficFrom = now;
+    return res;
+  }
+
   private onLine(line: string) {
     if (!line.trim()) return;
     let m: any;
     try { m = JSON.parse(line); } catch { return; }
+    const bytes = Buffer.byteLength(line) + 1;
     if (m.id !== undefined && m.id !== null && this.pending.has(m.id)) {
       const p = this.pending.get(m.id)!;
+      this.count(p.method, bytes);
       this.pending.delete(m.id);
       clearTimeout(p.timer);
       if (m.error) p.reject(new AgentError(m.error.code, m.error.message, m.error.data));
       else p.resolve(m.result);
     } else if (typeof m.method === 'string') {
+      this.count(`event ${m.method}`, bytes);
       this.emit('notification', m.method, m.params);
     }
   }

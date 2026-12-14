@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { attentionItems, attentionState, requestTitle, requestDecision, dialogDecision, TurnWatch, AttentionWaiters, deskHold, panelKind, DESK_HOLD_MAX_MS } from '../src/attention.mjs';
+import { attentionItems, attentionState, requestTitle, requestDecision, dialogDecision, TurnWatch, AttentionWaiters, deskHold, panelKind, DESK_HOLD_LOG_MS } from '../src/attention.mjs';
 import { PhoneAccessService, permissionHint, type Exec } from '../src/phoneaccess.mjs';
 import { mobileFixture } from './mobile-fixture.mjs';
 import { request as httpRequest } from 'node:http';
@@ -238,7 +238,7 @@ test('0.25.5: a decision as one clear question with up to three one-tap answers'
   assert.equal(dialogDecision('mac', { sessionId: 's3', dialog: { id: 'd3', kind: 'question', question: 'Name?', options: [{ key: '1', label: 'Type', needsText: true }] } }).actions.length, 0);
 });
 
-test('0.26.19 desk hold: at most a minute per waiting item, then phones alert even while the panel has input', () => {
+test('0.26.24 desk hold: phones stay quiet for as long as the panel has input; a long hold is only flagged for the log', () => {
   const now = Date.parse('2026-12-07T07:30:00Z');
   const at = (s: number) => new Date(now - s * 1000).toISOString();
   // no quiet asked, or no recent input: not held
@@ -246,9 +246,10 @@ test('0.26.19 desk hold: at most a minute per waiting item, then phones alert ev
   assert.deepEqual(deskHold(now - 31_000, 30_000, [{ since: at(5) }], now), { quiet: false, until: Infinity, overdue: false });
   // input 2 s ago, an item 5 s old: held until the input is 30 s old
   assert.deepEqual(deskHold(now - 2000, 30_000, [{ since: at(5) }], now), { quiet: true, until: now + 28_000, overdue: false });
-  // input keeps coming (a long quiet setting): the item's minute ends the hold
-  assert.deepEqual(deskHold(now - 2000, 600_000, [{ since: at(50) }], now), { quiet: true, until: now + 10_000, overdue: false });
-  assert.deepEqual(deskHold(now - 2000, 30_000, [{ since: at(5) }, { since: at(DESK_HOLD_MAX_MS / 1000) }], now), { quiet: false, until: Infinity, overdue: true });
+  // 7.12: the user typed 4 s ago, the question waits 61 s - still quiet (0.26.19 rang the phone here)
+  assert.deepEqual(deskHold(now - 4000, 30_000, [{ since: at(61) }], now), { quiet: true, until: now + 26_000, overdue: false });
+  // held past DESK_HOLD_LOG_MS: still quiet, flagged for the log
+  assert.deepEqual(deskHold(now - 2000, 30_000, [{ since: at(5) }, { since: at(DESK_HOLD_LOG_MS / 1000) }], now), { quiet: true, until: now + 28_000, overdue: true });
   // nothing waiting: notices are quiet while at the desk, as before
   assert.deepEqual(deskHold(now - 2000, 30_000, [], now), { quiet: true, until: now + 28_000, overdue: false });
   assert.equal(panelKind('Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 (KHTML, like Gecko) Longhall/0.26'), 'Longhall.app');

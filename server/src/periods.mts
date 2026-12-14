@@ -103,6 +103,7 @@ export function buildPeriods(input: { records: AnyRecord[]; rateLimits: RateRec[
   const msgs: MsgRecord[] = [];
   const limits: { ts: string; machine: string; text: string }[] = [];
   for (const r of input.records) {
+    if ((r as any).profile) continue; // 0.28.5: an account profile's records are not the owner's limit periods
     if (r.t === 'msg') msgs.push(r);
     else { shared.push(r); if (r.t === 'limit') limits.push(r); }
   }
@@ -146,6 +147,7 @@ export function buildFiveHour(input: { records: AnyRecord[]; rateLimits: RateRec
   const labels = new Map<string, string>();
   const msgs: MsgRecord[] = [];
   for (const r of input.records) {
+    if ((r as any).profile) continue; // 0.28.5: the owner's 5-hour windows only
     if (r.t === 'session' && r.file === 'main') labels.set(`${r.machine}|${r.sid}`, (r as SessionRecord).title || (r as SessionRecord).firstPrompt || r.sid.slice(0, 8));
     if (r.t !== 'msg') continue;
     const k = `${r.machine}|${r.id}|${r.iter}`;

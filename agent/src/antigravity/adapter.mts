@@ -74,7 +74,15 @@ export interface AgyDeps {
   hasPending?: (sessionId: string) => boolean;
   /** 0.18.30: the session's process was stopped: its open forms go away */
   endPending?: (sessionId: string) => void;
+  /**
+   * 0.28.2: is agy signed in on this account profile (`agy models`)? Asked before a start is refused for agy's sign-in
+   * screen: true = do not refuse (agy may still be renewing an expired token), false / null = refuse.
+   */
+  signedIn?: (profile: string) => Promise<boolean | null>;
 }
+
+/** 0.28.2: agy shows its sign-in screen while it renews an expired token (2-3 s): it counts only after ~10 s. */
+const LOGIN_HITS = 20;
 
 /** A session as the agent lists it (the SessionInfo shape of server.mts). */
 export type AgySession = Record<string, any> & { sessionId: string; tool: 'antigravity' };
@@ -537,12 +545,21 @@ export class AgyAdapter {
   }
 
   /** Waits until the agy input box shows; answers the folder trust prompt for this directory when `trust`. */
-  private async waitReady(pane: string, trust: boolean, timeoutMs: number) {
+  private async waitReady(pane: string, trust: boolean, timeoutMs: number, profile: string = DEFAULT_PROFILE) {
     const t0 = Date.now();
     let trusted = false;
     let setupHits = 0;
-    while (Date.now() - t0 < timeoutMs) {
+    let confirmedIn = false; // 0.28.2: `agy models` said signed in while the sign-in screen showed - never refused then
+    const loginConfirmed = async () => {
+      if (confirmedIn) return false;
+      const v = this.deps.signedIn ? await this.deps.signedIn(profile).catch(() => null) : null;
+      if (v === true) { confirmedIn = true; this.deps.log(`agy: the sign-in screen stays on profile ${profile}, but agy models says signed in - waiting on`); return false; }
+      return true;
+    };
+    let slept = 0; // also bounds the wait where sleep does not take real time (tests)
+    while (Date.now() - t0 < timeoutMs && slept < timeoutMs) {
       await this.sleep(500);
+      slept += 500;
       const sc = await this.screenOf(pane, true);
       if (!sc) continue;
       if (sc.dialog?.kind === 'trust') {
@@ -560,10 +577,14 @@ export class AgyAdapter {
       const scr = await this.plain(pane);
       const setup = agySetupScreen(scr);
       setupHits = setup ? setupHits + 1 : 0;
-      if (setup && setupHits >= 4) return { started: false, trustAccepted: trusted, needsSetup: setup.kind, reason: setup.reason, screen: scr };
+      if (setup?.kind === 'onboarding' && setupHits >= 4) return { started: false, trustAccepted: trusted, needsSetup: setup.kind, reason: setup.reason, screen: scr };
+      if (setup?.kind === 'login' && setupHits >= LOGIN_HITS && !confirmedIn) {
+        if (await loginConfirmed()) return { started: false, trustAccepted: trusted, needsSetup: setup.kind, reason: setup.reason, screen: scr };
+      }
     }
     const screen = await this.plain(pane);
-    const setup = agySetupScreen(screen);
+    let setup = agySetupScreen(screen);
+    if (setup?.kind === 'login' && (confirmedIn || !(await loginConfirmed()))) setup = null;
     return { started: false, trustAccepted: trusted, ...(setup ? { needsSetup: setup.kind, reason: setup.reason } : { reason: 'agy did not show its input box in time - look at the session\'s terminal' }), screen };
   }
 
@@ -625,7 +646,15 @@ export class AgyAdapter {
     await this.sleep(400); // let the shell start
     await this.deps.tmux.sendLiteral(pane, cmd);
     await this.deps.tmux.sendKeys(pane, 'Enter');
-    const started: any = await this.waitReady(pane, p.trust !== false, 30000);
+    const started: any = await this.waitReady(pane, p.trust !== false, 30000, r.profile || DEFAULT_PROFILE);
+    // 0.28.1: a profile without a login stops at agy's sign-in screen: nobody answers it there, so the session is not
+    // left waiting - its tmux session and recipe go away and create is refused (the agent adds where agy is signed in)
+    if (!started.started && started.needsSetup === 'login') {
+      await this.deps.tmux.killSession(tname).catch(() => {});
+      try { unlinkSync(this.recipePath(r.sessionId)); } catch { /* gone */ }
+      this.deps.log(`agy: create on profile ${r.profile || DEFAULT_PROFILE} refused - agy is not signed in there (tmux ${tname} closed)`);
+      throw new RpcError(ERR.STATE, `Antigravity is not signed in on account ${r.profile || DEFAULT_PROFILE} - no session was started`, { notSignedIn: true, tool: 'antigravity', profile: r.profile || DEFAULT_PROFILE, screen: started.screen });
+    }
     const notes: string[] = [];
     // 0.18.31: Default is checked too: agy's own default is Auto, and a session started as "asks first" must not run without asking
     if (started.started && (r.mode || r.runtime)) {
@@ -765,7 +794,7 @@ export class AgyAdapter {
     const cmd = buildAgyCommand(r, bin, { resume: true });
     await this.deps.tmux.sendLiteral(pane, cmd);
     await this.deps.tmux.sendKeys(pane, 'Enter');
-    const started: any = await this.waitReady(pane, false, 45000);
+    const started: any = await this.waitReady(pane, false, 45000, r.profile || DEFAULT_PROFILE);
     const notes: string[] = r.conversationId ? [] : ['no agy conversation yet - started a new one'];
     if (started.started && (r.mode || r.runtime)) {
       await this.sleep(1500);
@@ -792,7 +821,9 @@ function pick(o: any, keys: string[]) { const out: any = {}; for (const k of key
  */
 export function agySetupScreen(screen: string): { kind: 'onboarding' | 'login'; reason: string } | null {
   const t = String(screen || '');
-  if (/sign in|log ?in to|authenticate|login required|choose an? (account|sign-in)/i.test(t) && !/❯\s*$/m.test(t)) {
+  // 0.28.1: agy 1.5 on a profile without a login: "Welcome to the Antigravity CLI. You are currently not signed in. /
+  // Select login method: > 1. Google OAuth  2. Use a Google Cloud project"
+  if (/sign in|not signed in|log ?in to|select (a )?log ?in method|authenticate|login required|choose an? (account|sign-in)/i.test(t) && !/❯\s*$/m.test(t)) {
     return { kind: 'login', reason: 'agy on this machine is not signed in - run `agy` once in a terminal on it and sign in, then create the session again' };
   }
   if (/(choose|select|pick)\s+(a\s+|your\s+)?(color\s+)?theme|theme:|welcome to (google )?antigravity|get started|onboarding|setup wizard/i.test(t)) {

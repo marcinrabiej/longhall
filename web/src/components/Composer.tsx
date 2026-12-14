@@ -1,6 +1,6 @@
 import { imageMessage } from '../imageMessage';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { storeDraft, giveBack, withGivenBack } from '../composerDraft';
+import { storeDraft, giveBack, withGivenBack, draftWriter } from '../composerDraft';
 import { agentHas } from './NamePrompt';
 import { addPending, markSent, removePending } from '../pending';
 import { ArrowUp, Square, Lock, MonitorDot, FileText, Snowflake, Flame, Eraser, X, ImagePlus } from 'lucide-react';
@@ -13,7 +13,7 @@ import { fmtPct } from '../util';
 import { href, replaceRoute } from '../router';
 import { isCodex, isAgy, codexReadOnly } from '../codex';
 import { dialogAnswered } from '../dialogAnswered';
-import { contextView, coordinatorContextWarn, COORDINATOR_CONTEXT_WARN, backgroundSummary, backgroundCount, durShort, type ContextView } from '../meta';
+import { contextView, coordinatorContextWarn, COORDINATOR_CONTEXT_WARN, backgroundSummary, backgroundCount, durShort, canStopBackground, type ContextView } from '../meta';
 import { attStore, type Att } from '../attachments';
 import { imagePayload as sendableImage } from '../imagePayload';
 
@@ -38,7 +38,7 @@ export function fmtDur(ms: number): string {
   const d = Math.floor(h / 24);
   return `${d} d ${h % 24} h`;
 }
-/** "≈ 0.03%", and for very small values "< 0.01%" (no double sign) */
+/** "≈ 0.3%", and for very small values "< 0.1%" (no double sign) */
 const approxPct = (x: number | undefined) => { const t = fmtPct(x); return t.startsWith('<') ? t : `≈ ${t}`; };
 const fmtKTokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000).toLocaleString('en-US')}k tokens` : `${Math.round(n)} tokens`);
 
@@ -58,7 +58,9 @@ function useCacheInfo(machine: string, s: SessionNode, enabled = true): [CacheIn
     const t0 = setTimeout(load, s.state === 'working' ? 1500 : 200);
     const t = setInterval(load, 120e3);
     return () => { alive = false; clearTimeout(t0); clearInterval(t); };
-  }, [machine, sid, s.state, s.lastActivity, enabled]);
+    // 0.26.23: read when the session changes state (a turn ends) and every 2 minutes, not on every lastActivity change:
+    // each read makes the agent read 400 history entries, and a working session changes its activity every few seconds
+  }, [machine, sid, s.state, enabled]);
   useEffect(() => { if (!enabled) return; const t = setInterval(() => setNow(Date.now()), 15e3); return () => clearInterval(t); }, [enabled]);
   if (!enabled) return [null, now];
   // locally: a warm cache past its TTL is already expired (until the next server read)
@@ -275,7 +277,9 @@ export function Composer({ machine, session, foot }: { machine: string; session:
   const k = `longhall-draft:${machine}/${session.sessionId}`;
   useEffect(() => { try { setText(localStorage.getItem(k) || ''); } catch { setText(''); } setForce(false); setSavedDraft(null); }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
   // 0.23.40: closing the view stores what the box holds now - the effect below may not have run yet after a send
-  useEffect(() => () => storeDraft(k, latest()), [k]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 0.26.23: a draft write waiting for the typing pause is dropped first - the box's current text is newer
+  const [drafts] = useState(draftWriter);
+  useEffect(() => () => { drafts.cancel(); storeDraft(k, latest()); }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
   // 0.15.4: the images belong to the session (key k), not to this component - switching away and back keeps them;
   // their object URLs are revoked only when an image is removed or sent
   const store = attStore();
@@ -284,7 +288,14 @@ export function Composer({ machine, session, foot }: { machine: string; session:
   const addImages = useCallback((files: File[]) => { store.add(k, files.map(f => ({ blob: f as Blob, mediaType: f.type }))); }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
   const dropAtt = (id: number) => { store.remove(k, id); };
   useComposerFocus(ta, k, setText, addImages);
-  useEffect(() => { storeDraft(k, text); }, [k, text]);
+  // 0.26.23: written 400 ms after the last key (was every key), an empty box at once; leaving the box or the page writes
+  // what waits
+  useEffect(() => { drafts.put(k, text); }, [k, text]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const f = () => drafts.flush();
+    document.addEventListener('focusout', f); window.addEventListener('pagehide', f); window.addEventListener('beforeunload', f);
+    return () => { document.removeEventListener('focusout', f); window.removeEventListener('pagehide', f); window.removeEventListener('beforeunload', f); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // 0.18.12: text handed over by another part of the panel (a Deny reason Claude Code did not take) - added, never replacing
   useEffect(() => {
     const on = (e: Event) => { const x = (e as CustomEvent).detail; if (x?.machine === machine && x?.sessionId === session.sessionId && typeof x.text === 'string') { x.taken = true; setText(t => (x.front ? withGivenBack(t, x.text) : t.trim() ? `${t}\n\n${x.text}` : x.text)); } };
@@ -309,6 +320,10 @@ export function Composer({ machine, session, foot }: { machine: string; session:
   // a hook must never come after the early returns below (0.14.3: it did - a TUI dialog or a read-only moment, e.g.
   // during a restart, crashed the panel with React error #300)
   const [dropped, setDropped] = useState<string | null>(null);
+  // 0.27.5: the Stop background hooks sit here, above the early returns (0.27.4 put them below: closing a session
+  // crashed the panel with React error #300)
+  const features = useStore(st => st.tree.find(m => m.name === machine)?.info?.features ?? null);
+  const [bgStopping, setBgStopping] = useState(false);
   const footRow = (hint: ReactNode = null) => <ComposerFoot session={session} foot={foot} cache={cache} now={now} hint={hint} />;
   if (codex) return <CodexComposer machine={machine} session={session} text={text} setText={setText} sync={sync} ta={ta} footRow={footRow} atts={atts} addImages={addImages} dropAtt={dropAtt} />;
   if (!session.writable) {
@@ -406,6 +421,32 @@ export function Composer({ machine, session, foot }: { machine: string; session:
     } finally { setBusy(false); }
   };
 
+  // 0.27.4: stop the background shells, tasks and agents of a session between turns
+  const showBgStop = canStopBackground(session, features);
+  const stopBackground = async () => {
+    const bg = session.background ?? [];
+    const agents = bg.filter(b => b.kind === 'agent').length;
+    const r = await confirmDialog({
+      title: 'Stop background work?',
+      danger: true,
+      body: <>
+        <p style={{ marginTop: 0 }}>Session <b>{session.name || session.sessionId.slice(0, 8)}</b> still runs in the background:</p>
+        <ul>{bg.map((b, i) => <li key={i}><b>{b.name}</b>{b.label ? `: ${b.label}` : ''}{b.elapsedSec != null ? ` · ${durShort(b.elapsedSec)}` : ''}</li>)}</ul>
+        <p>Longhall stops all of it through the session's own task list in the terminal (as the <code>x</code> key there). What they were doing is not finished and not saved by them.{agents ? ' Claude is told that its agents were stopped and may answer with a short message.' : ''}{session.managed ? '' : ' This session was not started by Longhall: the keys go to your terminal session.'}</p>
+      </>,
+      confirmLabel: 'Stop all',
+    });
+    if (!r.ok) return;
+    setBgStopping(true);
+    try {
+      const res = await api<{ ok: boolean; stopped: { kind: string; name: string }[]; remaining: unknown[]; error: string | null }>(sessPath(machine, session.sessionId, '/stop-background'), { body: { confirm: true } });
+      const names = res.stopped.map(x => x.name).join(', ');
+      if (res.ok) toast(res.stopped.length ? `Stopped ${res.stopped.length}: ${names}` : 'Nothing was running any more', 'info', 4000);
+      else toast(`${res.stopped.length ? `Stopped ${res.stopped.length} (${names}); ` : ''}not all: ${res.error}${res.remaining.length ? ` - ${res.remaining.length} still shown` : ''}. The terminal's task list (↓ to manage) has the rest.`, 'error');
+    } catch (e: any) { toast(`Background work not stopped: ${e.message}`, 'error'); }
+    finally { setBgStopping(false); }
+  };
+
   const interrupt = async () => {
     if (!(await confirmUnmanaged(machine, session, 'The interrupt (Escape)'))) return;
     // the message Claude Code puts back into the input box after an early Escape shows at once (no quiet period)
@@ -446,6 +487,7 @@ export function Composer({ machine, session, foot }: { machine: string; session:
           onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); sync(); send(); } }} />
         <div className="bar">
           {session.state === 'working' && <button className="stop-btn" title="Interrupt (Escape)" onClick={interrupt}><Square size={13} fill="currentColor" /></button>}
+          {showBgStop && <button className="stop-btn bg-stop" title={`Stop background work (${backgroundCount(session.background)})`} aria-label="Stop background work" disabled={bgStopping} onClick={stopBackground} data-testid="stop-background">{bgStopping ? <span className="spinner" /> : <Square size={13} fill="currentColor" />}</button>}
           <SendButton busy={busy} working={session.state === 'working'} disabled={!canSend} onClick={send} who={agy ? 'Antigravity' : 'Claude'} bg={session.state !== 'ended' ? backgroundCount(session.background) : ''} />
         </div>
         </div>

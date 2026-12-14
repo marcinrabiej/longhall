@@ -414,5 +414,24 @@ final class PanelLinksTests: XCTestCase {
             XCTAssertFalse(PanelLinks.staysInWindow(URL(string: s)!, panel: panel), s)
         }
     }
-}
 
+    func testPanelDebounce() {
+        let ok = PanelProbe.hub(version: "0.26.25")
+        let slow = PanelProbe.unreachable("The request timed out.")
+        // one failed look while the tunnel is up: still the last good answer
+        var r = PanelDebounce.effective(slow, previous: ok, misses: 0, tunnelState: "up")
+        XCTAssertEqual(r.probe, ok); XCTAssertEqual(r.misses, 1)
+        // the second in a row counts
+        r = PanelDebounce.effective(slow, previous: ok, misses: 1, tunnelState: "up")
+        XCTAssertEqual(r.probe, slow); XCTAssertEqual(r.misses, 2)
+        // the tunnel itself says it is not up (reconnecting): at once
+        r = PanelDebounce.effective(.tunnelDown, previous: ok, misses: 0, tunnelState: "connecting")
+        XCTAssertEqual(r.probe, .tunnelDown)
+        // an answer resets
+        r = PanelDebounce.effective(ok, previous: slow, misses: 3, tunnelState: "up")
+        XCTAssertEqual(r.probe, ok); XCTAssertEqual(r.misses, 0)
+        // no good answer before: nothing to keep
+        r = PanelDebounce.effective(slow, previous: nil, misses: 0, tunnelState: "up")
+        XCTAssertEqual(r.probe, slow)
+    }
+}

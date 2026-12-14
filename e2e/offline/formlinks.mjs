@@ -36,7 +36,7 @@ const Q_URL = 'https://drive.example.test/file/d/film_1/view?usp=sharing';
 const D_URL = 'https://docs.example.test/brief';
 const P_URL = 'https://preview.example.test/mail';
 const ASK = { questions: [{ question: `Is the film ok? ${Q_URL}. Not this: [bad](javascript:alert(1))`, header: 'Film', multiSelect: false, options: [
-  { label: 'Publish (Recommended)', description: `Brief: [the brief](${D_URL}), then publish.`, preview: `Subject: Film\n\nWatch it: ${P_URL}\n\nLast paragraph of the mail, long enough to click beside the link.` },
+  { label: 'Publish (Recommended)', description: `Brief: [the brief](${D_URL}), then publish.`, preview: `Film for the newsletter\n\nWatch it: ${P_URL}\n\nLast paragraph of the mail, long enough to click beside the link.` },
   { label: 'Not yet', description: 'Nothing is published.' },
 ] }] };
 const request = (id, toolInput = ASK) => ({ id, sessionId: SID, event: 'PermissionRequest', toolName: 'AskUserQuestion', toolInput, suggestions: null, permissionMode: 'default', cwd: '/tmp/e2e', lead: null, createdAt: now(), expiresAt: new Date(Date.now() + 3600e3).toISOString() });
@@ -180,7 +180,8 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
 
   // 0.23.10: a text carried in the preview of several options (send and close / send and keep open) is shown once
   await step(engine, 'a preview repeated by a later option is shown once, with a reference (0.23.10)', async () => {
-    const text = `Subject: Film\n\nWatch it: ${P_URL}`;
+    // not message-shaped (0.28.0 quotes a mail above the options instead: formcard.mjs)
+    const text = `Film for the newsletter\n\nWatch it: ${P_URL}`;
     const ask = { questions: [{ question: 'Send the reply?', header: 'Reply', multiSelect: false, options: [
       { label: 'Send and close (Recommended)', description: 'Sent, ticket closed.', preview: text },
       { label: 'Send, keep open', description: 'Sent, ticket stays open.', preview: `${text}\n` },

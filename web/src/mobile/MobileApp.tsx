@@ -12,7 +12,7 @@ import { HallMark } from '../components/HallMark';
 import { isNative, listen, nativeApi, NativeDevice, optional, type NativeState, type OpenTarget, type UpdateInfo } from './native';
 import { pairingCode, type Device } from './model';
 import { imagePayload } from '../imagePayload';
-import { AGY_STILL_OPEN, HISTORY_PAGE, historyQuery, offlineNow, allSessions, recentUpdates, updatesSeen, waitCount, waitGroups, type Notice } from './present';
+import { AFTER_PAGE, AGY_STILL_OPEN, HISTORY_PAGE, SLOW_READS_MS, STALLED_READ_MS, clearAnswered, historyQuery, nextReadIn, offlineNow, allSessions, recentUpdates, treeVersionOf, treeWait, updatesSeen, waitCount, waitGroups, type Notice, type TreeAnswer } from './present';
 import { SessionList } from './SessionList';
 import { SessionView } from './SessionView';
 import { clearSnaps, prefetch, prefetchPlan } from './sessionCache';
@@ -27,6 +27,7 @@ const initialCode = location.pathname === '/pair' ? new URLSearchParams(location
 if (location.pathname === '/pair' && location.hash) history.replaceState(null, '', '/pair');
 const api: typeof panelApi = (path, opts = {}) => isNative ? nativeApi(path, opts) : panelApi(path, { ...opts, device: true });
 type Tab = 'sessions' | 'needs' | 'settings';
+const AFTER_ANSWER_MS = 2500;
 
 /** The phone UI is dark, in the panel's dark palette (the panel itself follows its own theme setting). */
 function useDarkChrome() {
@@ -68,39 +69,80 @@ export function MobileApp({ nativeState }: { nativeState?: NativeState } = {}) {
   const [confirmation, setConfirmation] = useState<Confirm | null>(null);
   const [install, setInstall] = useState<any>(null);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
-  const clearPrivate = () => { clearSnaps(); authEpoch.current++; setDevice(null); setTree([]); setNotices([]); setSelected(null); setConfirmation(null); setConnected(false); };
-  const refresh = async () => {
+  const clearPrivate = () => { clearSnaps(); clearAnswered(); authEpoch.current++; treeVersion.current = null; treeAt.current = ''; slowAt.current = 0; setDevice(null); setTree([]); setNotices([]); setSelected(null); setConfirmation(null); setConnected(false); };
+  // 0.26.23: what the app reads and how often. Before, eight requests every 5 s, each a full answer. Now:
+  // - the session list waits on the hub (GET /api/tree?version=&wait=): the hub answers when a session changes state,
+  //   asks or finishes, so the list is current within a second and an idle hub costs one request per 15 s;
+  // - notifications follow every answer of the list;
+  // - the device, the name style, pins and the coordinator change rarely: read at start, when the app comes back to
+  //   the front, after an action here, and once a minute.
+  // A hub without the waiting list (older than 0.26.23) gives no `version`: the list is read every 5 s as before.
+  const treeVersion = useRef<string | null>(null);
+  const treeAt = useRef('');
+  const slowAt = useRef(0);
+  const refresh = async (opts: { wait?: boolean; all?: boolean } = {}): Promise<boolean> => {
     const epoch = authEpoch.current;
-    const me = await api<{ device: Device }>('/api/devices/me');
-    // 0.16.30: the names setting from the panel (older hubs have none: norse)
-    const [t, n, d, p, c] = await Promise.all([api<{ machines: MachineNode[] }>('/api/tree'), api<{ notifications: Notice[]; sinks: string[] }>('/api/notifications'), api<{ names: string }>('/api/settings/display').catch(() => ({ names: 'norse' })),
-      api<{ pins: string[] }>('/api/pins').catch(() => ({ pins: [] as string[] })), api<{ selection: CoordinatorSelection | null }>('/api/settings/coordinator').catch(() => ({ selection: null }))]);
-    if (epoch !== authEpoch.current) return;
-    setDevice(me.device); setTree(t.machines.map(m => presentRestarts(m))); setNotices(n.notifications); setSinks(n.sinks); setNameStyle(nameStyleOf(d.names)); setPins(Array.isArray(p.pins) ? p.pins : []); setJarl(c.selection ?? null); setConnected(true);
+    const slow = opts.all || !slowAt.current || Date.now() - slowAt.current >= SLOW_READS_MS;
+    const readSlow = async () => {
+      const me = await api<{ device: Device }>('/api/devices/me');
+      // 0.16.30: the names setting from the panel (older hubs have none: norse)
+      const [d, p, c] = await Promise.all([api<{ names: string }>('/api/settings/display').catch(() => ({ names: 'norse' })),
+        api<{ pins: string[] }>('/api/pins').catch(() => ({ pins: [] as string[] })), api<{ selection: CoordinatorSelection | null }>('/api/settings/coordinator').catch(() => ({ selection: null }))]);
+      if (epoch !== authEpoch.current) return;
+      slowAt.current = Date.now();
+      setDevice(old => (old && JSON.stringify(old) === JSON.stringify(me.device) ? old : me.device)); setNameStyle(nameStyleOf(d.names));
+      setPins(old => { const next = Array.isArray(p.pins) ? p.pins : []; return JSON.stringify(old) === JSON.stringify(next) ? old : next; });
+      setJarl(old => (JSON.stringify(old) === JSON.stringify(c.selection ?? null) ? old : c.selection ?? null));
+    };
+    const readNotices = async () => {
+      const n = await api<{ notifications: Notice[]; sinks: string[] }>('/api/notifications');
+      if (epoch !== authEpoch.current) return;
+      setNotices(old => (JSON.stringify(old) === JSON.stringify(n.notifications) ? old : n.notifications)); setSinks(old => (JSON.stringify(old) === JSON.stringify(n.sinks) ? old : n.sinks));
+    };
+    const held = opts.wait && treeVersion.current ? treeVersion.current : null;
+    // the device first when it is due: a revoked phone learns it before anything else is asked
+    if (slow && !held) await readSlow();
+    const [t] = await Promise.all([api<TreeAnswer>(`/api/tree${treeWait(held)}`), ...(held ? [] : [readNotices()])]);
+    if (epoch !== authEpoch.current) return false;
+    // an answer older than the list already shown (a slow request overtaken by a newer one) is dropped
+    if (!t.unchanged && Array.isArray(t.machines) && (!t.at || t.at >= treeAt.current)) { treeAt.current = t.at ?? treeAt.current; treeVersion.current = treeVersionOf(t.version); setTree(t.machines.map(m => presentRestarts(m))); }
+    if (held) await Promise.all([readNotices(), ...(slow ? [readSlow()] : [])]);
+    if (epoch === authEpoch.current) setConnected(true);
+    return !!treeVersion.current;
   };
   useEffect(() => { if (!isNative) panelApi<{ apkUrl: string | null }>('/api/mobile/install').then(r => setApkUrl(r.apkUrl), () => {}); }, []);
   useEffect(() => {
-    let alive = true, running = false, failingSince = 0, retry: ReturnType<typeof setTimeout> | undefined;
-    const check = async () => {
-      if (running || document.visibilityState === 'hidden') return;
-      running = true; clearTimeout(retry);
-      try { await refresh(); failingSince = 0; if (alive) { setLoading(false); setError(e => (e.startsWith('Hub unreachable') ? '' : e)); } }
+    let alive = true, failingSince = 0, turn = 0, startedAt = 0, next: ReturnType<typeof setTimeout> | undefined;
+    // One reading loop. `wait`: let the hub hold the list request until something changes. A newer turn (the app back
+    // in front, a stalled request) takes over from the one in flight, whose answer no longer schedules anything.
+    const check = async (wait = false) => {
+      clearTimeout(next);
+      if (!alive) return;
+      if (document.visibilityState === 'hidden') { next = setTimeout(() => check(false), 5000); return; }
+      const mine = ++turn, t0 = Date.now(); startedAt = t0;
+      let held = false;
+      try { held = await refresh({ wait }); if (!alive || mine !== turn) return; failingSince = 0; setLoading(false); setError(e => (e.startsWith('Hub unreachable') ? '' : e)); }
       catch (e) {
-        if (!alive) return;
-        if (e instanceof ApiError && [401, 403].includes(e.status)) { setConnected(false); clearPrivate(); setLoading(false); return; }
+        if (!alive || mine !== turn) return;
+        startedAt = 0;
+        if (e instanceof ApiError && [401, 403].includes(e.status)) { setConnected(false); clearPrivate(); setLoading(false); next = setTimeout(() => check(false), 5000); return; }
         // 0.25.8: a single failed poll (Wi-Fi or Tailscale waking up) is not "Offline": retry in 2 s and keep the last
         // data; Offline and the toast only after the hub has stayed unreachable for OFFLINE_AFTER_MS
         failingSince ||= Date.now();
         if (offlineNow(failingSince, Date.now())) { setConnected(false); setLoading(false); setError('Hub unreachable. Reconnect to your private network.'); }
-        retry = setTimeout(check, 2000);
+        next = setTimeout(() => check(false), 2000);
+        return;
       }
-      finally { running = false; }
+      startedAt = 0;
+      next = setTimeout(() => check(held), nextReadIn(held, Date.now() - t0));
     };
-    check(); const t = setInterval(check, 5000);
-    const visible = () => { if (document.visibilityState === 'visible') { failingSince = 0; check(); window.dispatchEvent(new Event('longhall:resume')); } };
+    check();
+    // a request that never came back (the bridge lost it while the phone slept) must not stop the loop
+    const watchdog = setInterval(() => { if (startedAt && Date.now() - startedAt > STALLED_READ_MS) check(false); }, 10_000);
+    const visible = () => { if (document.visibilityState === 'visible') { failingSince = 0; slowAt.current = 0; check(); window.dispatchEvent(new Event('longhall:resume')); } };
     // 0.26.6: the Android app back in front fires `unlocked` (the WebView does not always report visibility): data
     // read at once instead of up to 5 s later
-    const stopResume = listen('unlocked', () => { failingSince = 0; check(); window.dispatchEvent(new Event('longhall:resume')); });
+    const stopResume = listen('unlocked', () => { failingSince = 0; slowAt.current = 0; check(); window.dispatchEvent(new Event('longhall:resume')); });
     document.addEventListener('visibilitychange', visible);
     const unauthorized = () => { clearPrivate(); };
     window.addEventListener('longhall:unauthorized', unauthorized);
@@ -110,7 +152,7 @@ export function MobileApp({ nativeState }: { nativeState?: NativeState } = {}) {
     // a notification tapped while the app runs (Contract 2, event `open`)
     const stopOpen = listen('open', (target: OpenTarget) => { if (target?.machine && target?.sessionId) open(target.machine, target.sessionId); });
     const stopUpdate = listen('openUpdate', () => showUpdate());
-    return () => { alive = false; authEpoch.current++; clearInterval(t); clearTimeout(retry); stopOpen(); stopUpdate(); stopResume(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('longhall:unauthorized', unauthorized); window.removeEventListener('beforeinstallprompt', prompt); };
+    return () => { alive = false; authEpoch.current++; clearInterval(watchdog); clearTimeout(next); stopOpen(); stopUpdate(); stopResume(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('longhall:unauthorized', unauthorized); window.removeEventListener('beforeinstallprompt', prompt); };
   }, []);
   // Android: a newer APK on the hub shows a banner over the session list; installing happens in Settings.
   // 0.26.12 (owner, 6.12): asked again when the app comes back to the front and every 15 minutes, and the banner shows
@@ -126,7 +168,7 @@ export function MobileApp({ nativeState }: { nativeState?: NativeState } = {}) {
   useEffect(() => { if (!error || error.startsWith('Hub unreachable')) return; const t = setTimeout(() => setError(''), 9000); return () => clearTimeout(t); }, [error]);
   useEffect(() => { if (!status) return; const t = setTimeout(() => setStatus(''), 3500); return () => clearTimeout(t); }, [status]);
 
-  const act = async (fn: () => Promise<void>) => { setBusy(true); setError(''); setStatus(''); try { await fn(); await refresh().catch(() => {}); } catch (e: any) { setError(e.message); } finally { setBusy(false); } };
+  const act = async (fn: () => Promise<void>) => { setBusy(true); setError(''); setStatus(''); try { await fn(); await refresh({ all: true }).catch(() => {}); } catch (e: any) { setError(e.message); } finally { setBusy(false); } };
   const pair = () => act(async () => {
     const result = await api<{ device: Device }>('/api/devices/exchange', { body: { code: isNative ? code : pairingCode(code, location.origin), name, transport: 'cookie', ...(isNative ? { hubUrl } : {}) } });
     setCode(''); setDevice(result.device); if (isNative) location.reload(); else location.replace('/mobile/');
@@ -141,7 +183,9 @@ export function MobileApp({ nativeState }: { nativeState?: NativeState } = {}) {
   // 0.25.4 (owner decision): answers on cards go at once, without the confirmation sheet; the sheet stays for
   // disconnecting or forgetting the hub. 0.26.9: the answered card hides at once (WaitCards) and the answer goes in the
   // background, without blocking the other cards; a refused answer shows the error and brings its card back.
-  const respond = (c: Confirm) => { setError(''); void c.run().then(() => refresh().catch(() => {}), (e: any) => setError(e?.message || String(e))); };
+  // 0.26.21: the hub needs up to a few seconds to see what the answer changed (the session works, its terminal dialog
+  // is gone): read once more shortly after, instead of showing the old state until the next 5 s poll
+  const respond = (c: Confirm) => { setError(''); void c.run().then(() => { refresh().catch(() => {}); setTimeout(() => { refresh().catch(() => {}); }, AFTER_ANSWER_MS); }, (e: any) => setError(e?.message || String(e))); };
   // 0.25.2: returns the reply; an Antigravity decision that agy did not take (closed === false) stays as an error toast
   const post = async (path: string, body: any) => { const r: any = await api(path, { body: { ...body, confirm: true } }); if (r?.closed === false) setError(AGY_STILL_OPEN); return r; };
   const disconnect = async () => { await api('/api/devices/disconnect', { body: {} }); clearPrivate(); if (isNative) location.reload(); else location.href = '/mobile/'; };
@@ -158,7 +202,7 @@ export function MobileApp({ nativeState }: { nativeState?: NativeState } = {}) {
     const plan = prefetchPlan(list.filter(l => !selected || l.key !== `${selected.machine}/${selected.id}`));
     if (!plan.length) return;
     const activity = new Map(list.map(l => [l.key, l.activity]));
-    const t = setTimeout(() => prefetch(plan, k => activity.get(k) ?? null, k => { const i = k.indexOf('/'); return api(sessPath(k.slice(0, i), k.slice(i + 1), '/history') + historyQuery(HISTORY_PAGE)); }), 400);
+    const t = setTimeout(() => prefetch(plan, k => activity.get(k) ?? null, (k, after) => { const i = k.indexOf('/'); return api(sessPath(k.slice(0, i), k.slice(i + 1), '/history') + (after ? historyQuery(AFTER_PAGE, null, after) : historyQuery(HISTORY_PAGE))); }), 400);
     return () => clearTimeout(t);
   }, [tree, device?.id, connected]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = selected ? sessions.find(s => s.machine === selected.machine && s.session.sessionId === selected.id) ?? null : null;

@@ -85,6 +85,17 @@ export function backgroundCount(bg: BackgroundTask[] | undefined): string {
   return [...n].map(([k, c]) => `${c} ${k}${c === 1 ? '' : 's'}`).join(', ');
 }
 
+/**
+ * 0.27.4: the panel offers "Stop background work" for a Claude Code session between turns that still runs shells,
+ * tasks or agents in the background, when its agent can drive the task list (feature "stop-background"). During a
+ * turn the Stop button (Escape) comes first; a dialog or a permission request is answered first.
+ */
+export function canStopBackground(s: { tool?: string | null; state: string; background?: BackgroundTask[] | null }, features: string[] | null | undefined): boolean {
+  if (s.tool && s.tool !== 'claude') return false;
+  if (s.state === 'working' || s.state === 'permission' || s.state === 'ended') return false;
+  return !!s.background?.length && !!features?.includes('stop-background');
+}
+
 /** Synthetic example: "1 agent working · general-purpose: Reviewing fixture output · 2m" */
 export function backgroundSummary(bg: BackgroundTask[] | undefined, max = 38): string | null {
   if (!bg?.length) return null;

@@ -598,6 +598,58 @@ test('proposals (0.16.0): a session proposes, nothing is written until the user 
   await J('/api/armory/armories/me/file/remove', { path: 'skills/proposed-skill/SKILL.md' });
 });
 
+test('0.27.2 proposals of the same file: a conflict names the accepted proposal it would undo; supersede; supersedes on propose', async () => {
+  const tok = db.createServiceToken('disp-prop2', ['read', 'propose']);
+  const tok2 = db.createServiceToken('disp-prop3', ['read', 'propose']);
+  const S = async (path: string, body?: any, t = tok) => { const r = await fetch(base + path, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${t}`, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, j: await r.json().catch(() => null) as any }; };
+  const rulePath = join(PERSONAL, 'rules', 'common.md');
+  const before = readFileSync(rulePath, 'utf8');
+  // the case of 8.12.2026: #A, then its corrected version #B of the same file; #B is accepted first
+  const a = (await S('/api/armory/proposals', { armory: 'me', title: 'v1', files: [{ path: 'rules/common.md', content: before + '\nv1\n' }] })).j.id;
+  const b = (await S('/api/armory/proposals', { armory: 'me', title: 'v2', files: [{ path: 'rules/common.md', content: before + '\nv2\n' }] })).j.id;
+  const da = await J(`/api/armory/proposals/${a}`);
+  assert.deepEqual(da.newer.map((n: any) => [n.id, n.status, n.paths]), [[b, 'open', ['rules/common.md']]]);
+  assert.deepEqual((await J(`/api/armory/proposals/${b}`)).newer, []);
+  await J(`/api/armory/proposals/${b}/accept`, {});
+  const da2 = await J(`/api/armory/proposals/${a}`);
+  assert.equal(da2.files[0].conflict, true);
+  assert.equal(da2.files[0].changedBy.id, b);
+  assert.equal(da2.newer[0].status, 'accepted');
+  await assert.rejects(J(`/api/armory/proposals/${a}/accept`, {}), (e: any) => e.status === 409 && e.code === 'CONFLICT' && new RegExp(`changed by proposal #${b}, accepted after #${a} was made - accepting #${a} would undo it`).test(e.message));
+  const raw: any = await (await fetch(base + `/api/armory/proposals/${a}/accept`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: '{}' })).json();
+  assert.equal(raw.error.data.changedBy[0].id, b);
+  // supersede: the token cannot, an older or partial "by" is refused, then closed without writing
+  assert.equal((await S(`/api/armory/proposals/${a}/supersede`, { by: b })).status, 403);
+  await assert.rejects(J(`/api/armory/proposals/${b}/supersede`, { by: a }), (e: any) => e.status === 409);
+  const c = (await S('/api/armory/proposals', { armory: 'me', title: 'two files', files: [{ path: 'rules/common.md', content: before + '\nv3\n' }, { path: 'skills/two-files/SKILL.md', content: '---\nname: two-files\ndescription: t\n---\nx\n' }] })).j.id;
+  const d = (await S('/api/armory/proposals', { armory: 'me', title: 'one file', files: [{ path: 'rules/common.md', content: before + '\nv4\n' }] })).j.id;
+  await assert.rejects(J(`/api/armory/proposals/${c}/supersede`, { by: d }), (e: any) => e.code === 'PARTIAL');
+  await J(`/api/armory/proposals/${a}/supersede`, { by: b });
+  const sa = await J(`/api/armory/proposals/${a}`);
+  assert.equal(sa.status, 'superseded'); assert.equal(sa.note, `replaced by #${b}`); assert.deepEqual(sa.newer, []);
+  assert.ok(readFileSync(rulePath, 'utf8').includes('v2'), 'superseding writes nothing');
+  assert.ok(db.armoryHistory(20).some(h => h.action === 'proposal.supersede' && h.data?.id === a && h.data?.by === b));
+  // forcing an older proposal over a newer accepted one is recorded as undoing it
+  const x1 = (await S('/api/armory/proposals', { armory: 'me', title: 'x1', files: [{ path: 'rules/common.md', content: before + '\nx1\n' }] })).j.id;
+  await J(`/api/armory/proposals/${d}/accept`, {});
+  const acc = await J(`/api/armory/proposals/${x1}/accept`, { force: true });
+  assert.deepEqual(acc.overwritten, ['rules/common.md']);
+  assert.ok(db.armoryHistory(20).some(h => h.action === 'proposal.accept' && h.data?.id === x1 && h.data?.undid?.[0] === d));
+  // propose with supersedes: only the proposer's own open proposals of the same armory
+  const e1 = (await S('/api/armory/proposals', { armory: 'me', title: 'e1', files: [{ path: 'rules/common.md', content: before + '\ne1\n' }] })).j.id;
+  const other = (await S('/api/armory/proposals', { armory: 'me', title: 'other', files: [{ path: 'rules/common.md', content: before + '\nother\n' }] }, tok2)).j.id;
+  assert.equal((await S('/api/armory/proposals', { armory: 'me', title: 'x', supersedes: [other], files: [{ path: 'rules/common.md', content: before + '\nx\n' }] })).status, 400);
+  assert.equal((await S('/api/armory/proposals', { armory: 'me', title: 'x', supersedes: [a], files: [{ path: 'rules/common.md', content: before + '\nx\n' }] })).j.error.code, 'STATE');
+  const e2 = await S('/api/armory/proposals', { armory: 'me', title: 'e2', supersedes: [e1], files: [{ path: 'rules/common.md', content: before + '\ne2\n' }] });
+  assert.equal(e2.status, 200, JSON.stringify(e2.j));
+  assert.deepEqual(e2.j.superseded, [e1]);
+  const se = await J(`/api/armory/proposals/${e1}`);
+  assert.equal(se.status, 'superseded'); assert.equal(se.note, `replaced by #${e2.j.id}`);
+  // clean up
+  for (const x of [c, other, e2.j.id]) await J(`/api/armory/proposals/${x}/reject`, {});
+  await J('/api/armory/armories/me/file', { path: 'rules/common.md', content: before });
+});
+
 test('machines: attach a running local agent by socket (panel machine), refuse uninstall, remove', async () => {
   await assert.rejects(J('/api/machines/attach', { name: 'x1', socket: join(work, 'nope.sock') }), /no socket/);
   await assert.rejects(J('/api/machines/attach', { name: 'node-a', socket: nodes.a.sock }), /already exists/);

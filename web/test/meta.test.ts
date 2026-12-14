@@ -2,7 +2,7 @@
 // 0.15.3: composer footer helpers - queued settings, context ring, background agents. Run: npm test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canQueueSet, settingView, pendingTitle, contextView, knownWindows, backgroundSummary, backgroundCount, durShort, kTok } from '../src/meta.ts';
+import { canQueueSet, settingView, pendingTitle, contextView, knownWindows, backgroundSummary, backgroundCount, durShort, kTok, canStopBackground } from '../src/meta.ts';
 
 test('queued settings: the queued pick is shown (marked) before the live value; a failure is flagged', () => {
   assert.equal(canQueueSet({ features: ['codex-set', 'set-queue'] }), true);
@@ -61,4 +61,16 @@ test('coordinator context warning (0.18.17, L7): only Jarl, only above 250k', as
   assert.equal(coordinatorContextWarn({ role: 'jarl' }, c(250_000)), false);
   assert.equal(coordinatorContextWarn({ role: 'builder' }, c(600_000)), false);
   assert.equal(coordinatorContextWarn({ role: 'jarl' }, null), false);
+});
+
+test('canStopBackground (0.27.4): a Claude Code session between turns with background work, on an agent that can stop it', () => {
+  const bg = [{ kind: 'shell' as const, name: 'shell', label: '', elapsed: null, elapsedSec: null, tokens: null }];
+  const f = ['limits', 'stop-background'];
+  assert.equal(canStopBackground({ tool: 'claude', state: 'idle', background: bg }, f), true);
+  assert.equal(canStopBackground({ state: 'waiting', background: bg }, f), true);
+  for (const state of ['working', 'permission', 'ended']) assert.equal(canStopBackground({ tool: 'claude', state, background: bg }, f), false, state);
+  assert.equal(canStopBackground({ tool: 'claude', state: 'idle', background: [] }, f), false);
+  assert.equal(canStopBackground({ tool: 'claude', state: 'idle', background: bg }, ['limits']), false);
+  assert.equal(canStopBackground({ tool: 'codex', state: 'idle', background: bg }, f), false);
+  assert.equal(canStopBackground({ tool: 'antigravity', state: 'idle', background: bg }, f), false);
 });

@@ -1,5 +1,5 @@
 import type { SessionState, SessionNode, MachineNode } from './types';
-export { fmtTok, fmtUsd, fmtPct, homeShort } from './format';
+export { fmtTok, fmtUsd, fmtPct, fmtWindowShare, homeShort } from './format';
 
 /** Locale for dates and times in the panel: 24 h clock, day-month order, short English weekday/month names. */
 export const LOCALE = 'en-GB';

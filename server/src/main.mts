@@ -34,6 +34,15 @@ async function serve() {
       else if (s === 'offline' && wasOnline) { wasOnline = false; log(`machine ${m.def.name}: offline${err ? ` (${err})` : ''}`); }
     });
   }
+  // 0.26.25: what the agents sent through their connection (one line per machine every 10 min, when over 1 MB)
+  const mb = (b: number) => `${(b / 1048576).toFixed(1)} MB`;
+  setInterval(() => {
+    for (const m of hub.machines.values()) {
+      const t = m.conn.takeTraffic();
+      if (t.total < 1048576) continue;
+      log(`agent traffic ${m.def.name}: ${mb(t.total)} in ${Math.round(t.sinceMs / 60e3)} min (${Math.round(t.total / Math.max(1, t.sinceMs / 1000) / 1024)} KB/s); top: ${t.top.slice(0, 6).map(x => `${x.key} ${x.n}x ${mb(x.bytes)}`).join(', ')}`);
+    }
+  }, 10 * 60e3).unref?.();
   // usage report computed right after start and every 10 min in the background, so the usage page gets a ready result (also stored in the db)
   srv.usage.warm(log);
   const stop = () => { log('stopping'); hub.stop(); srv.close(); db.close(); process.exit(0); };

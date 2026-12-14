@@ -12,9 +12,9 @@
 import { Fragment, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import { cls } from '../../../util';
-import { skillGrid, toolLabel, toolSwitches, whereGrid, type GridRow, type RoleRow, type RoleSkillTarget, type SkillGridRow } from '../../../library';
+import { skillGrid, toolLabel, toolSwitches, whereGrid, type GridRow, type ItemKind, type RoleRow, type RoleSkillTarget, type SkillGridRow } from '../../../library';
 import {
-  addProjectOps, bindingsBody, cellModel, cellOps, itemRef, loudPlaces, MODE_TEXT, modeOps, placeNotes, projectChoices, removeRowOps, roleRowBody, rowMode, toolOps, toolSwitchModels, type Mode,
+  addProjectOps, bindingsBody, cellModel, cellOps, itemRef, loudPlaces, modeOps, modeText, placeNotes, projectChoices, removeRowOps, roleRowBody, rowMode, toolOps, toolSwitchModels, type Mode,
 } from '../../../libedit';
 import { MsgLine, useProjects, useReturnFocus, type Editor } from './editing';
 import { SectionChip } from './parts';
@@ -43,7 +43,7 @@ export function RoleRowView({ ed, rr, target, span, label }: { ed: Editor; rr: R
   </tr>;
 }
 
-export function WhereGrid({ ed, section, kind, name, ids, testid = 'lib-where' }: { ed: Editor; section: string; kind: 'skill' | 'role'; name: string; ids: string[]; testid?: string }) {
+export function WhereGrid({ ed, section, kind, name, ids, testid = 'lib-where' }: { ed: Editor; section: string; kind: ItemKind; name: string; ids: string[]; testid?: string }) {
   const lib = ed.lib;
   const item = itemRef(section, kind, name);
   const g = kind === 'skill' ? skillGrid(lib, section, name, ids) : { ...whereGrid(lib, ids), roleCount: 0 };
@@ -54,18 +54,21 @@ export function WhereGrid({ ed, section, kind, name, ids, testid = 'lib-where' }
   const mark = useReturnFocus(adding);
   if (g.empty && !can && !g.roleCount) return <p className="faint lib-empty" data-testid={testid}>Not delivered to any machine.</p>;
   const union = new Set(toolSwitches(lib, ids).filter(t => t.on).map(t => t.id));
-  const loud = kind === 'skill' ? loudPlaces(lib, section, name) : [];
-  const pnotes = kind === 'skill' ? placeNotes(lib, section, name) : [];
+  // 0.27.0: an agent goes into projects like a skill (modes, places, Add project), without role rows
+  const placed = kind !== 'role';
+  const MODE_TEXT = modeText(kind);
+  const loud = placed ? loudPlaces(lib, section, name, kind) : [];
+  const pnotes = placed ? placeNotes(lib, section, name, kind) : [];
   const target: RoleSkillTarget = { kind: 'library', section, name };
   const cellKey = `cell:${section}/${kind}/${name}|`;
   const rowHead = (r: SkillGridRow) => {
     if (r.type !== 'project' || !r.project) return <td className="lib-scope">{r.label}</td>;
-    if (r.placeholder) return <td className="lib-scope"><div className="lib-rowhead"><span>{r.label}</span><span className="faint lib-via" title="This project has roles but this skill is not delivered to it">not delivered</span></div></td>;
+    if (r.placeholder) return <td className="lib-scope"><div className="lib-rowhead"><span>{r.label}</span><span className="faint lib-via" title={`This project has roles but this ${kind} is not delivered to it`}>not delivered</span></div></td>;
     const mode = rowMode(lib, r.ids);
     return <td className="lib-scope">
       <div className="lib-rowhead">
         <span>{r.label}</span>
-        {kind === 'skill' && (can ? <select className="lib-mode" aria-label={`Mode of ${r.label}`} value={mode || 'link'} disabled={busy} data-testid={`lib-mode-${r.project}`}
+        {placed && (can ? <select className="lib-mode" aria-label={`Mode of ${r.label}`} value={mode || 'link'} disabled={busy} data-testid={`lib-mode-${r.project}`}
           onChange={e => ed.bind('grid', modeOps(item, r.project!, e.target.value as Mode))}>
           {mode === 'mixed' && <option value="mixed" disabled>mixed</option>}
           <option value="link">{MODE_TEXT.link.chip}</option><option value="repo">{MODE_TEXT.repo.chip}</option>
@@ -82,7 +85,7 @@ export function WhereGrid({ ed, section, kind, name, ids, testid = 'lib-where' }
           {rowHead(r)}
           {g.columns.map(c => {
             const cell = r.cells[c.name];
-            const m = cellModel(lib, item, r, c.name, cell, can && (kind === 'skill' || r.type === 'all'));
+            const m = cellModel(lib, item, r, c.name, cell, can && (placed || r.type === 'all'));
             const ctl = `${cellKey}${r.key}|${c.name}`;
             const checked = ed.shown(ctl, m.checked);
             const odd = cell.bound && (cell.tools.length !== union.size || cell.tools.some(t => !union.has(t)));
@@ -106,8 +109,8 @@ export function WhereGrid({ ed, section, kind, name, ids, testid = 'lib-where' }
     {g.secondCopy && <div className="lib-note" data-testid="lib-where-note">{SECOND_COPY_NOTE}</div>}
     {loud.length > 0 && <ul className="lib-loud" data-testid="lib-place-problems">{loud.map(l => <li key={l.key} className={l.tone}>{l.text}</li>)}</ul>}
     {pnotes.length > 0 && <ul className="lib-loud lib-place-notes" data-testid="lib-place-notes">{pnotes.map(l => <li key={l.key}>{l.text}</li>)}</ul>}
-    {kind === 'skill' && can && <div><button className="btn sm" onClick={e => { mark(e.currentTarget); setAdding(x => !x); }} aria-expanded={adding} disabled={busy && !adding} data-testid="lib-add-project"><Plus size={13} /> Add project</button></div>}
-    {kind === 'skill' && adding && <AddProject ed={ed} item={item} rows={rows.filter(r => !r.placeholder)} onClose={() => setAdding(false)} />}
+    {placed && can && <div><button className="btn sm" onClick={e => { mark(e.currentTarget); setAdding(x => !x); }} aria-expanded={adding} disabled={busy && !adding} data-testid="lib-add-project"><Plus size={13} /> Add project</button></div>}
+    {placed && adding && <AddProject ed={ed} item={item} rows={rows.filter(r => !r.placeholder)} onClose={() => setAdding(false)} />}
   </>;
 }
 
@@ -116,6 +119,7 @@ function AddProject({ ed, item, rows, onClose }: { ed: Editor; item: ReturnType<
   const [project, setProject] = useState('');
   const [mode, setMode] = useState<Mode>('link');
   const [machines, setMachines] = useState<string[]>([]);
+  const MODE_TEXT = modeText(item.kind);
   const choices = projects ? projectChoices(projects, rows) : [];
   const add = async () => {
     const r = await ed.bind('addproject', addProjectOps(item, project, mode, machines));
@@ -131,7 +135,7 @@ function AddProject({ ed, item, rows, onClose }: { ed: Editor; item: ReturnType<
         <select value={project} onChange={e => setProject(e.target.value)} data-testid="lib-add-project-pick" autoFocus>
           <option value="">Choose a project</option>{choices.map(p => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}
         </select></label>}
-      <fieldset className="lib-modes"><legend>How the skill goes into the project</legend>
+      <fieldset className="lib-modes"><legend>How the {item.kind} goes into the project</legend>
         {(['link', 'repo'] as Mode[]).map(m => <label key={m} className="lib-radio"><input type="radio" name="lib-add-mode" checked={mode === m} onChange={() => setMode(m)} data-testid={`lib-add-mode-${m}`} />
           <span><b>{MODE_TEXT[m].label}</b><span className="faint"> {MODE_TEXT[m].line}</span></span></label>)}
       </fieldset>
@@ -147,17 +151,17 @@ function AddProject({ ed, item, rows, onClose }: { ed: Editor; item: ReturnType<
   );
 }
 
-/** TOOLS of a skill: one switch per tool, the `tool` op; a tool the skill's longhall.json leaves out stays off. */
-export function ToolSwitches({ ed, section, name, ids, allowed }: { ed: Editor; section: string; name: string; ids: string[]; allowed: string[] | null }) {
-  const models = toolSwitchModels(toolSwitches(ed.lib, ids), allowed, ids.length > 0, ed.canBind.ok);
-  const key = `tool:${section}/${name}|`;
+/** TOOLS of a skill or agent: one switch per tool, the `tool` op; a tool the item's longhall.json leaves out stays off. */
+export function ToolSwitches({ ed, section, name, ids, allowed, kind = 'skill' }: { ed: Editor; section: string; name: string; ids: string[]; allowed: string[] | null; kind?: 'skill' | 'agent' }) {
+  const models = toolSwitchModels(toolSwitches(ed.lib, ids), allowed, ids.length > 0, ed.canBind.ok, kind);
+  const key = kind === 'agent' ? `tool:agent:${section}/${name}|` : `tool:${section}/${name}|`;
   return <>
     <div className="lib-toggles" data-testid="lib-tools">
       {models.map(t => {
         const ctl = `${key}${t.id}`;
         const on = ed.shown(ctl, t.on);
         return <button key={t.id} type="button" className={cls('lib-tog', on && 'on')} role="switch" aria-checked={on} disabled={t.disabled || ed.flying(ctl)} title={t.why}
-          onClick={() => { const ops = toolOps(itemRef(section, 'skill', name), t.id, !t.on); ed.flip(ctl, !t.on, 'tools', l => ({ path: B, body: bindingsBody(l, ops) })); }} data-testid={`lib-tool-${t.id}`}>{t.label}</button>;
+          onClick={() => { const ops = toolOps(itemRef(section, kind, name), t.id, !t.on); ed.flip(ctl, !t.on, 'tools', l => ({ path: B, body: bindingsBody(l, ops) })); }} data-testid={`lib-tool-${t.id}`}>{t.label}</button>;
       })}
       {ed.saving(key) && <span className="spinner" aria-label="Saving" />}
     </div>

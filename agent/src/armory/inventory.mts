@@ -12,6 +12,9 @@ import { codexReadsClaudeSkills } from './tools/codex.mjs';
 import { realFile } from './tools/adapter.mjs';
 import { toCanon, canonKey } from './mcpcanon.mjs';
 import { readSecrets } from './secrets.mjs';
+import { AGENT_DIRS, agentFileName, projectAgentDir } from './agentfmt.mjs';
+import { readOwnership } from './libproj.mjs';
+import type { ToolId } from './toolmeta.mjs';
 
 export interface NodeCtx {
   name: string;
@@ -124,6 +127,29 @@ function skillsIn(dir: string, scope: SkillEntry['scope'], extra: Partial<SkillE
 }
 
 function readJson(p: string): any { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } }
+
+/** 0.27.0: one agent (custom subagent) file the inventory found: a tool's user folder, a project folder or a plugin. */
+export interface AgentEntry { name: string; description: string | null; tool: ToolId; scope: 'global' | 'project' | 'plugin'; path: string; project?: string; plugin?: string; managed: boolean }
+
+/** Agent files (<name>.md or .toml) in one folder: real files only, the description from the frontmatter or TOML. */
+function agentsIn(dir: string, tool: ToolId, scope: AgentEntry['scope'], managed: (name: string) => boolean, extra: Partial<AgentEntry> = {}): AgentEntry[] {
+  const out: AgentEntry[] = [];
+  const ext = AGENT_DIRS[tool].ext;
+  let names: string[] = [];
+  try { names = readdirSync(dir).sort(); } catch { return out; }
+  for (const f of names) {
+    if (f.startsWith('.') || !f.endsWith(ext)) continue;
+    const p = join(dir, f);
+    try { const st = statSync(p); if (!st.isFile() || st.size > 1 << 20) continue; } catch { continue; }
+    const text = readText(p) || '';
+    const name = f.slice(0, -ext.length);
+    let description: string | null = null;
+    if (ext === '.toml') { const m = /^description\s*=\s*"((?:[^"\\]|\\.)*)"/m.exec(text); if (m) { try { description = JSON.parse(`"${m[1]}"`); } catch { description = m[1]; } } }
+    else description = frontmatter(text).description || null;
+    out.push({ name, description: description ? description.slice(0, 300) : null, tool, scope, path: p, ...extra, managed: managed(name) });
+  }
+  return out;
+}
 
 export function knownProjects(ctx: NodeCtx, claudeJson: any): { path: string; configured: boolean }[] {
   const seen = new Map<string, boolean>();
@@ -367,13 +393,28 @@ export function buildInventory(ctx: NodeCtx, opts: { manifest?: any } = {}) {
     if (e) { settings.push(e); permissions.push(...rulesOf(path, 'local', home)); }
   }
 
+  // 0.27.0: agents - every tool's user folder, the project agents folders, Claude Code plugins
+  const agents: AgentEntry[] = [];
+  for (const ad of ADAPTERS) agents.push(...agentsIn(ad.agentsDir(ctx), ad.id, 'global', n => !!manifest?.tools?.[ad.id]?.agents?.[n]));
+  const own = readOwnership(ctx) || {};
+  for (const p of projects) {
+    if (isHome(p.path)) continue;
+    let real = p.path;
+    try { real = realpathSync(p.path); } catch {}
+    for (const t of ['claude', 'codex', 'antigravity'] as ToolId[]) agents.push(...agentsIn(join(p.path, projectAgentDir(t)), t, 'project', n => own[real]?.[`${projectAgentDir(t)}/${agentFileName(t, n)}`]?.kind === 'agent', { project: p.path }));
+  }
+  const seenAgentPlugins = new Set<string>();
+  for (const [id, entries] of Object.entries<any>(installed?.plugins || {})) {
+    for (const e of Array.isArray(entries) ? entries : []) if (e?.installPath && !seenAgentPlugins.has(`${id}\0${e.installPath}\0${e.projectPath || ''}`) && seenAgentPlugins.add(`${id}\0${e.installPath}\0${e.projectPath || ''}`)) agents.push(...agentsIn(join(e.installPath, 'agents'), 'claude', 'plugin', () => false, { plugin: id, ...(e.projectPath ? { project: e.projectPath } : {}) }));
+  }
+
   const tools = toolInventory(ctx, manifest, projects.map(p => p.path));
   const st = readSecrets(ctx.secretsFile || join(home, '.config', 'longhall', 'secrets.env'));
   const secrets = { path: st.path, exists: st.exists, ok: st.ok, error: st.error || null, names: Object.keys(st.values).sort(), note: 'Names only - secret values never leave the node.' };
   return {
     node: ctx.name, home, at: new Date().toISOString(), tookMs: Date.now() - t0,
     claudeMd, codexAgentsMd, codex, tools, secrets,
-    skills, claudeAi, mcp, settings, permissions,
+    skills, claudeAi, mcp, settings, permissions, agents,
     projects: projects.map(p => ({ ...p, hasClaudeDir: existsSync(join(p.path, '.claude')) })),
     managed: manifest ? { enrolled: !!manifest.enrolled, enrolledAt: manifest.enrolled?.at || null, skills: Object.keys(managedSkills), claudeMd: !!manifest.claudeMd, settings: (manifest.settings?.owned?.items || []).length, projects: Object.keys(manifest.projects || {}) } : { enrolled: false, enrolledAt: null, skills: [], claudeMd: false, settings: 0, projects: [] },
   };

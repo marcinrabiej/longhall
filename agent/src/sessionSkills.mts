@@ -152,14 +152,18 @@ export function sessionSkills(o: LaunchOptions): SessionSkillSnapshot {
   for (const installed of Object.values<any>(manifest.tools || {})) {
     for (const record of Object.values<any>(installed?.skills || {})) if (record?.armory) sections.add(record.armory);
   }
+  // Shared instructions name skills by their plain name; library IDs still resolve (private files, picking one of two copies).
+  const mapped = new Set(skills.filter(s => s.id && s.hash).map(s => s.name));
   for (const folder of projectDirs) {
     const path = join(dirname(dirname(folder)), 'CLAUDE.md');
     let body: string;
     try { body = readFileSync(path, 'utf8'); } catch { continue; }
-    for (const m of body.matchAll(/`(skill:)?([^`\n]+\/[^`\n]+)`/g)) {
+    const uses = () => { if (!instructionsFrom.includes(path)) instructionsFrom.push(path); };
+    for (const m of body.matchAll(/`(skill:)?([^`\n]+)`/g)) {
+      if (!m[2].includes('/')) { if (mapped.has(m[2])) uses(); continue; }
       const ref = parseRoleSkillRef(m[2]);
       if (typeof ref === 'string' || !(m[1] || ref.kind === 'repo' || sections.has(ref.section))) continue;
-      if (!instructionsFrom.includes(path)) instructionsFrom.push(path);
+      uses();
       if (!ids.has(ref.ref)) notes.push(ref.ref + ': unavailable in this session (' + path + ')');
     }
   }
@@ -167,12 +171,16 @@ export function sessionSkills(o: LaunchOptions): SessionSkillSnapshot {
 }
 
 export function skillInstructions(s: SessionSkillSnapshot) {
-  const lines = s.skills.filter(x => x.id && x.hash).map(x => {
+  const listed = s.skills.filter(x => x.id && x.hash);
+  const copies = new Map<string, Set<string>>();
+  for (const x of listed) copies.set(x.name, (copies.get(x.name) || new Set()).add(real(x.directory)));
+  const lines = listed.map(x => {
     const file = join(x.directory, 'SKILL.md');
-    return JSON.stringify(x.id) + ' → ' + (x.invocation ? 'Skill(' + JSON.stringify(x.invocation) + '), ' : '') + JSON.stringify(file);
+    const ambiguous = copies.get(x.name)!.size > 1 ? ' (several copies share this name: use the ID)' : '';
+    return JSON.stringify(x.name) + ' = ' + JSON.stringify(x.id) + ambiguous + ' → ' + (x.invocation ? 'Skill(' + JSON.stringify(x.invocation) + '), ' : '') + JSON.stringify(file);
   });
   if (!lines.length && !s.instructionsFrom.length) return '';
-  return ['Longhall library skill IDs for this session. When project instructions reference an ID, open the mapped skill; resolve relative references beside its SKILL.md.',
+  return ['Longhall skills for this session. When instructions name a skill, by its plain name or by a library ID, open the mapped copy; resolve relative references beside its SKILL.md.',
     ...s.instructionsFrom.map(p => 'Read the shared project instructions at ' + JSON.stringify(p)), ...lines, ...s.notes.map(n => 'Skipped: ' + n)].join('\n');
 }
 

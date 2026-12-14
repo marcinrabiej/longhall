@@ -96,7 +96,11 @@ test('sessions.create with tool codex, approval through permissions.respond, cod
   const models = await call('codex.models');
   assert.equal(models.models.length, 3);
   assert.ok(models.models.some((m: any) => m.id === 'gpt-6.2-astra'));
-  const rep = await call('codex.usage', { days: 7 });
+  // the rollout fixture is dated 2026-11-02: read the 7-day report as of a fixed day after it, not today
+  const realNow = Date.now;
+  Date.now = () => Date.parse('2026-11-04T12:00:00Z');
+  let rep: any;
+  try { rep = await call('codex.usage', { days: 7 }); } finally { Date.now = realNow; }
   assert.ok(rep.threads.length >= 1);
   // plan limits (0.13.0): the live account read and the rollout token_count readings as generic readings
   // the rollout fixture is dated 2026-11-02 and readings look back at most 30 days: read as of a fixed day after it,

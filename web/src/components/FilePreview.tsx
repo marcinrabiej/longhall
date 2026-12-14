@@ -3,12 +3,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { StickyNote, X, ChevronLeft, ChevronRight, Maximize2, Minimize2, RotateCw, Download, FolderOpen, ExternalLink, Copy, FileText, Lock, AlertTriangle, Code2, BookOpen, WrapText, ArrowLeft } from 'lucide-react';
 import { api, ApiError, sessPath } from '../api';
 import { cls, homeShort } from '../util';
-import { toast } from '../store';
+import { toast, useStore } from '../store';
 import { IN_MAC_APP } from '../linkify';
 import { fileUrl, closeFile, stepFile, setStage, reloadFile, parseTable, type OpenFile, type Stage } from '../filePreview';
 import { Markdown } from './Markdown';
 
-interface Info { path: string; name: string; dir: string; size: number; mtime: string; kind: 'image' | 'markdown' | 'pdf' | 'office' | 'text' | 'other'; mediaType: string; tooLarge: boolean; truncated?: boolean; converter?: boolean; hasNotes?: boolean }
+interface Info { path: string; name: string; dir: string; size: number; mtime: string; kind: 'image' | 'markdown' | 'pdf' | 'office' | 'text' | 'video' | 'audio' | 'other'; mediaType: string; tooLarge: boolean; truncated?: boolean; converter?: boolean; hasNotes?: boolean }
 
 export const fmtBytes = (n: number) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
 
@@ -27,6 +27,11 @@ export function FilePreview({ file, stage, v, platform, onBack }: { file: OpenFi
   const [notes, setNotes] = useState<{ slide: number; text: string }[] | null | 'error'>(null);
   const body = useRef<HTMLDivElement>(null);
   const url = fileUrl(machine, sessionId, path, { v });
+  // 0.27.7: films and sound play here, read in parts through the hub (agents with media-stream); a format the browser
+  // cannot play says so, with Open on the Mac
+  const streamUrl = `${url}&stream=1`;
+  const features = useStore(st => st.tree.find(m => m.name === machine)?.info?.features ?? null);
+  const [mediaFailed, setMediaFailed] = useState<string | null>(null);
   // 0.26.5: an .html file is shown as a page (scripts, styles, files next to it) in a sandboxed frame; Source on demand
   const isHtml = /\.(html?|xhtml)$/i.test(path);
   const [pageUrl, setPageUrl] = useState<string | null>(null);
@@ -124,13 +129,20 @@ export function FilePreview({ file, stage, v, platform, onBack }: { file: OpenFi
           <button className="btn ghost icon sm" onClick={reloadFile} title="Reload (the file may have changed)" aria-label="Reload"><RotateCw size={14} /></button>
           {onMac && <button className="btn ghost icon sm" onClick={() => reveal('open')} title="Open on the Mac in its default app" aria-label="Open on the Mac" data-testid="fp-open-mac"><ExternalLink size={15} /></button>}
           {onMac && <button className="btn ghost icon sm" onClick={() => reveal('reveal')} title="Show in Finder" aria-label="Show in Finder"><FolderOpen size={15} /></button>}
-          {info && !info.tooLarge && !IN_MAC_APP && <a className="btn ghost icon sm" href={fileUrl(machine, sessionId, path, { download: true })} download={name} title="Download" aria-label="Download"><Download size={15} /></a>}
+          {info && !info.tooLarge && !((kind === 'video' || kind === 'audio') && info.size > 25 * 1048576) && !IN_MAC_APP && <a className="btn ghost icon sm" href={fileUrl(machine, sessionId, path, { download: true })} download={name} title="Download" aria-label="Download"><Download size={15} /></a>}
           <button className="btn ghost icon sm" onClick={closeFile} title="Close (Esc)" aria-label="Close preview" data-testid="fp-close"><X size={16} /></button>
         </div>
       </header>
-      <div className={cls('fp-body', kind === 'image' && 'fp-img-body', actual && 'actual')} ref={body} data-testid="fp-body">
+      <div className={cls('fp-body', (kind === 'image' || kind === 'video') && 'fp-img-body', actual && 'actual')} ref={body} data-testid="fp-body">
         {err ? <div className="fp-msg" data-testid="fp-error">{err.refused ? <Lock size={18} /> : <AlertTriangle size={18} />}<div><b>{err.refused ? 'Not shown' : 'Cannot show this file'}</b><p>{err.message}</p></div></div>
           : !info ? <div className="fp-msg faint"><span className="spinner" /> Loading…</div>
+          : kind === 'video' || kind === 'audio' ? (features && !features.includes('media-stream')
+              ? <div className="fp-msg" data-testid="fp-other"><FileText size={18} /><div><b>Update Longhall on {machine} to play it here</b><p>{fmtBytes(info.size)}{onMac ? ' - or open it on the Mac.' : '.'}</p></div></div>
+              : mediaFailed === streamUrl
+              ? <div className="fp-msg" data-testid="fp-media-error"><AlertTriangle size={18} /><div><b>This {kind === 'video' ? 'film' : 'sound file'} does not play in the panel</b><p>The browser cannot play this format ({info.mediaType}).{onMac ? ' Open it on the Mac instead:' : ''}</p>{onMac && <button className="btn sm" onClick={() => reveal('open')} data-testid="fp-media-open-mac"><ExternalLink size={13} /> Open on the Mac</button>}</div></div>
+              : kind === 'video'
+              ? <video key={streamUrl} className="fp-video" src={streamUrl} controls preload="metadata" playsInline data-testid="fp-video" onError={() => setMediaFailed(streamUrl)} onLoadedMetadata={e => { const t = e.currentTarget; if (t.videoWidth) setDims(`${t.videoWidth} × ${t.videoHeight}`); }} />
+              : <div className="fp-audio-wrap"><audio key={streamUrl} className="fp-audio" src={streamUrl} controls preload="metadata" data-testid="fp-audio" onError={() => setMediaFailed(streamUrl)} /></div>)
           : info.tooLarge || kind === 'other' ? <div className="fp-msg" data-testid="fp-other"><FileText size={18} /><div><b>{info.tooLarge ? 'Too large to preview' : 'No preview for this file type'}</b><p>{fmtBytes(info.size)}{onMac ? ' - open it on the Mac or download it.' : ' - download it.'}</p></div></div>
           : kind === 'image' ? <img src={url} alt={name} className="fp-img" data-testid="fp-img" title={actual ? 'Fit to the panel' : 'Actual size'} onClick={() => setActual(a => !a)} onLoad={e => setDims(`${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight}`)} onError={() => setErr({ refused: false, message: 'The image could not be loaded.' })} />
           : kind === 'pdf' ? <iframe className="fp-pdf" src={url} title={name} data-testid="fp-pdf" />

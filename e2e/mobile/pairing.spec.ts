@@ -45,7 +45,6 @@ test('panel QR → PWA pairing → message → confirmed approvals and questions
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(testM).toHaveCount(0);
     await tabs.getByRole('button', { name: 'Settings' }).click();
-    await expect(page.getByText('No notifications yet.')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await expect.poll(() => page.evaluate(async () => !!(await navigator.serviceWorker.getRegistration('/mobile/')))).toBe(true);
     const manifest = await (await phone.request.get('/mobile/manifest.webmanifest')).json();
@@ -83,7 +82,8 @@ test('read-only pairing and offline navigation never queue a write or cache priv
     await expect.poll(() => page.evaluate(async () => !!navigator.serviceWorker.controller)).toBe(true);
     expect(await page.evaluate(() => caches.keys())).toEqual([]);
     await phone.setOffline(true); await page.reload();
-    await expect(page.getByRole('heading', { name: 'Hub unreachable' })).toBeVisible();
+    // 0.25.8: Offline is shown after the hub stayed unreachable for 12 s (OFFLINE_AFTER_MS), not at the first failed read
+    await expect(page.getByRole('heading', { name: 'Hub unreachable' })).toBeVisible({ timeout: 20000 });
     await phone.setOffline(false); await page.getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByRole('heading', { name: /^Sessions/ })).toBeVisible();
   } finally { await Promise.allSettled([admin.close(), phone.close()]); }

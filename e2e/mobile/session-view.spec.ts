@@ -66,11 +66,14 @@ const agyChoices = [{ decision: 'yes', key: '1', label: 'Allow once' }, { decisi
 const hub = { state: 'working' };
 const extraPerms: any[] = [];
 async function stage(page: Page, decisions: any[], replies: any[]) {
-  await page.route('**/api/tree', async (route: Route) => {
+  // 0.26.23: the list is changed here, where the hub cannot see it, so it is served without a version (the phone then
+  // reads it every 5 s, as from an older hub) and a request that would wait on the hub is answered at once
+  await page.route('**/api/tree*', async (route: Route) => {
     // a request the page dropped (navigation, pairing reload) is just let go
-    const res = await route.fetch().catch(() => null);
+    const res = await route.fetch({ url: route.request().url().replace(/\?.*$/, '') }).catch(() => null);
     const json = res && await res.json().catch(() => null);
     if (!res || !json?.machines) { await route.fallback().catch(() => {}); return; }
+    delete json.version;
     for (const m of json.machines) for (const d of m.dirs) for (const s of d.sessions) {
       if (s.sessionId === HUB_ID) Object.assign(s, { state: hub.state, dialog: null });
       if (s.sessionId === AGY_ID) Object.assign(s, { state: 'waiting', dialog: agyDialog, agy: { ...s.agy, permissionChoices: agyChoices } });
@@ -79,7 +82,8 @@ async function stage(page: Page, decisions: any[], replies: any[]) {
     for (const m of json.machines) if (m.dirs.some((d: any) => d.sessions.some((x: any) => x.sessionId === HUB_ID))) m.permissions.push(...extraPerms);
     await route.fulfill({ response: res, json }).catch(() => {});
   });
-  const history = (entries: any[]) => async (route: Route) => route.fulfill({ json: { sessionId: '', entries, nextLine: entries.length + 1, totalLines: entries.length } });
+  // 0.26.23: like the hub, afterLine gives only the entries after that line
+  const history = (entries: any[]) => async (route: Route) => { const after = new URL(route.request().url()).searchParams.get('afterLine'); return route.fulfill({ json: { sessionId: '', entries: after ? entries.filter(e => e.line > Number(after)) : entries, nextLine: entries.length + 1, totalLines: entries.length } }); };
   await page.route(`**/sessions/${HUB_ID}/history*`, history(hubHistory));
   await page.route(`**/sessions/${AGY_ID}/history*`, history(agyHistory));
   await page.route('**/image?upload=*', async (route: Route) => route.fulfill({ json: { mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' } }));

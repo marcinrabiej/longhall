@@ -34,6 +34,8 @@ public final class LonghallDevicePlugin extends Plugin {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     /** 0.25.8: reads run side by side, so one slow answer (a long transcript) does not hold up the next poll. */
     private final ExecutorService reads = Executors.newFixedThreadPool(3);
+    /** 0.26.23: the session list request the hub holds open until something changes (up to 19 s). */
+    private final ExecutorService held = Executors.newSingleThreadExecutor();
     private final DeviceLock session = new DeviceLock();
     private final Handler main = new Handler(Looper.getMainLooper());
     private boolean authenticating = false;
@@ -118,7 +120,7 @@ public final class LonghallDevicePlugin extends Plugin {
     }
     @Override protected void handleOnStop() { InstallResultReceiver.appVisible = false; if (!scanning) { systemDialog = false; leave(); } }
     @Override protected void handleOnDestroy() {
-        lockNow(); io.shutdownNow(); reads.shutdownNow(); HubLink.clearListener(linkListener);
+        lockNow(); io.shutdownNow(); reads.shutdownNow(); held.shutdownNow(); HubLink.clearListener(linkListener);
         getActivity().getApplication().unregisterActivityLifecycleCallbacks(scannerWatch);
     }
     private void lockNow() { pendingLockEvent = false; session.pause(); notifyListeners("locked", new JSObject()); }
@@ -206,7 +208,8 @@ public final class LonghallDevicePlugin extends Plugin {
         if (!requireUnlock(call)) return;
         long started = session.ticket();
         boolean read = "GET".equals(call.getString("method", "GET")) && !"/api/notifications".equals(call.getString("path", ""));
-        (read ? reads : io).execute(() -> {
+        boolean waits = DevicePolicy.heldRead(call.getString("method", "GET"), call.getString("path", ""));
+        (waits ? held : read ? reads : io).execute(() -> {
             try {
                 String path = call.getString("path", ""), method = call.getString("method", "GET");
                 if (!DevicePolicy.allowed(method, path)) throw new IllegalArgumentException("Operation not available on this device.");

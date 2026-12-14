@@ -37,6 +37,11 @@ export interface LimitReading {
   at: string;
   /** plan name when the source shows it (Codex plan_type) */
   plan?: string | null;
+  /**
+   * 0.27.3: a statusline reading that only repeats the previous value of the same session (same limit and window):
+   * an idle session's stale value, never evidence of a reset in the middle of the window
+   */
+  repeat?: boolean;
   /** position on the provider's screen (probes), for display order */
   order?: number | null;
   /**
@@ -130,6 +135,22 @@ export function statuslineReadings(rec: any, machine: string): LimitReading[] {
 }
 
 /**
+ * 0.27.3: marks statusline readings that repeat their session's previous value of the same limit and window
+ * (`repeat: true`). Statusline 0.27.3 no longer logs them; older lines and older copies of the statusline still do.
+ */
+export function markRepeats(rs: LimitReading[]): LimitReading[] {
+  const last = new Map<string, string>();
+  return [...rs].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)).map(r => {
+    if (r.source.kind !== 'statusline' || !r.source.sessionId) return r;
+    const k = `${r.source.machine}|${r.source.sessionId}|${r.account ?? ''}|${r.limitId}`;
+    const v = `${r.usedPct}|${r.resetsAt ?? ''}`;
+    const rep = last.get(k) === v;
+    last.set(k, v);
+    return rep ? { ...r, repeat: true } : r;
+  });
+}
+
+/**
  * Fewer readings with the same information: per (provider, account, limit, window) only the highest reading (earliest
  * on a tie - the moment the value was first seen) and the newest one (freshness). After a reset in the middle of the
  * window (windowSegment) the same pair of the part before it and of the part after it, the latter marked with `since`
@@ -193,6 +214,8 @@ export function windowSegment(rs: LimitReading[]): { current: LimitReading[]; pe
         since = [r.since, ...seg.map(x => x.since).filter((x): x is string => !!x)].sort()[0];
       }
     }
+    // 0.27.3: an idle session repeating its stale value neither starts nor confirms a reset
+    if (r.repeat && seg.length && r.usedPct <= level - RESET_DROP_PCT) continue;
     if (seg.length && r.usedPct <= level - RESET_DROP_PCT) {
       const s = sid(r);
       const confirmed = run.length > 0 || !!r.since || r.source.kind !== 'statusline'

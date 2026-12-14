@@ -11,7 +11,8 @@ import { sha256, homeShort, nowIso, expandHomeWith, stableStringify } from './ut
 import { unifiedDiff, diffStats } from './diff.mjs';
 import { merge, driftOf, parseSettings, OwnedState, DesiredItem, Drift, Conflict, itemLabel } from './settings.mjs';
 import { redactSettingsText, REDACTED } from './redact.mjs';
-import { DesiredNode, DesiredSkill, DesiredFile, DesiredMcp, DesiredTool, TreeFile, substitute, filesHash } from './model.mjs';
+import { DesiredNode, DesiredSkill, DesiredFile, DesiredMcp, DesiredTool, DesiredAgent, TreeFile, substitute, filesHash } from './model.mjs';
+import { agentItem, agentFileName, agentCanonFiles, AGENT_ITEM_KIND, AGENT_DIRS } from './agentfmt.mjs';
 import { baseDirs } from './teams.mjs';
 import { readDirFiles, hashDir, writeDirFiles, atomicWrite, readText, copyIntoBackup, fileBuffer } from './fsops.mjs';
 import { TOOL_IDS, TOOL_META, ToolId, mcpItem, parseMcpItem, toolMeta, isToolId } from './toolmeta.mjs';
@@ -26,12 +27,14 @@ import { planLibraryProjects, libraryDrift, PLACE_KIND, REASONS as LIB_REASONS }
 
 export type FileRecord = { path: string; hash: string; content: string; layers: LayerRange[]; at: string; by: string };
 export type SkillRecord = { hash: string; armory: string; at: string; preexisting?: boolean };
+/** 0.27.0: an agent file Longhall wrote into a tool's agents folder: library hash, sha256 of the written content. */
+export type AgentRecord = { hash: string; contentHash: string; armory: string; at: string; preexisting?: boolean };
 /** An MCP server Longhall wrote into a tool's config: hash of what it wrote (user-owned keys left out), and its shape. */
 export type McpRecord = { hash: string; shape: any; armory: string; at: string; preexisting?: boolean; takenOver?: boolean };
 export type Tool = ToolId;
 export const TOOLS: Tool[] = TOOL_IDS;
 
-export interface ToolRecord { enrolled: { at: string; by: string } | null; rules: FileRecord | null; skills: Record<string, SkillRecord>; mcp: Record<string, McpRecord> }
+export interface ToolRecord { enrolled: { at: string; by: string } | null; rules: FileRecord | null; skills: Record<string, SkillRecord>; mcp: Record<string, McpRecord>; agents?: Record<string, AgentRecord> }
 
 export interface Manifest {
   version: 1 | 2;
@@ -108,7 +111,7 @@ export function enroll(ctx: NodeCtx, by: string, tool: Tool = 'claude') {
 export function unenroll(ctx: NodeCtx, by: string, tool: Tool = 'claude') {
   const m = readManifest(ctx);
   const r = m.tools[tool];
-  const empty = !r.enrolled && !r.rules && !Object.keys(r.skills).length && !Object.keys(r.mcp).length && (tool !== 'claude' || (!m.settings && !Object.keys(m.projects).length));
+  const empty = !r.enrolled && !r.rules && !Object.keys(r.skills).length && !Object.keys(r.mcp).length && !Object.keys(r.agents || {}).length && (tool !== 'claude' || (!m.settings && !Object.keys(m.projects).length));
   if (empty) return { enrolled: false, tool, changed: false };
   const archive = join(armoryStateDir(ctx), `manifest-unenrolled-${tool === 'claude' ? '' : tool + '-'}${nowIso().replace(/[:.]/g, '-')}.json`);
   atomicWrite(archive, JSON.stringify(m, null, 2) + '\n', 0o600);
@@ -142,7 +145,8 @@ export interface Change {
   /** 0.24.0, library skills in projects (kind library-project): the state of the place and why */
   state?: 'create' | 'update' | 'remove' | 'none' | 'conflict' | 'drift' | 'skipped';
   reason?: string | null;
-  place?: { project: string; dir: string; name: string; worktree: string; section: string; kind: 'link' | 'copy' };
+  /** 0.27.0: an agent place has kind "agent", the tool it is for and the file name in `dir` */
+  place?: { project: string; dir: string; name: string; worktree: string; section: string; kind: 'link' | 'copy' | 'agent'; tool?: string; file?: string };
 }
 
 export interface PlanOpts { only?: string[]; takeOver?: boolean; overwriteDrift?: boolean }
@@ -257,6 +261,76 @@ function planSkills(p: PlanCtx & { prefix: string; kind: string; tool: Tool; dir
     else { c.action = 'delete'; c.files = readDirFiles(dir).map(f => ({ path: f.path, action: 'delete' as const })); }
     const del = c.action === 'delete';
     ops.push({ item, tool, run: () => { if (del) rmSync(dir, { recursive: true, force: true }); }, backup: del ? [{ src: dir, rel: `${p.backupRel}/${name}` }] : [], record: mm => { delete p.get(mm)[name]; } });
+    changes.push(c);
+  }
+}
+
+/** Agent file names Longhall accepts in a tool's agents folder (the name rule of skills). */
+const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/**
+ * 0.27.0: global agents of one tool (DesiredTool.agents), one file each in the tool's agents folder. The same rules as
+ * global skills: a file Longhall does not own is never overwritten (identical content is tracked as preexisting and
+ * never deleted), a file changed after Longhall wrote it is drift, an owned file nobody wants any more is removed only
+ * while it is unchanged. `want` undefined (an older hub) = agents are left alone.
+ */
+function planAgents(p: PlanCtx & { tool: Tool; dir: string; backupRel: string; want: DesiredAgent[] | undefined; recs: Record<string, AgentRecord>; get: (m: Manifest) => Record<string, AgentRecord> }) {
+  const { opts, changes, ops, hs, tool, dir: agentsDir, want: wanted, recs } = p;
+  if (!Array.isArray(wanted)) return;
+  const kind = AGENT_ITEM_KIND[tool];
+  const wantAgents = new Map(wanted.map(a => [a.name, a]));
+  for (const a of wanted) {
+    const item = agentItem(tool, a.name);
+    if (!inOnly(opts, item)) continue;
+    const file = join(agentsDir, agentFileName(tool, AGENT_NAME.test(a.name) ? a.name : 'x'));
+    if (!AGENT_NAME.test(a.name) || a.file !== agentFileName(tool, a.name) || typeof a.content !== 'string') {
+      changes.push({ item, kind, tool, path: hs(agentsDir), action: 'skip', conflicts: [`not a valid agent for ${toolMeta(tool).label}: the file must be ${AGENT_DIRS[tool].user}/<name>${AGENT_DIRS[tool].ext}`] });
+      continue;
+    }
+    let isDir = false;
+    try { isDir = statSync(file).isDirectory(); } catch {}
+    if (isDir) { changes.push({ item, kind, tool, path: hs(file), action: 'skip', conflicts: ['a folder with this name exists on the node - Longhall never replaces it'] }); continue; }
+    const cur = readText(file);
+    const exists = cur !== null;
+    const curHash = exists ? sha256(cur!) : null;
+    const contentHash = sha256(a.content);
+    const rec = recs[a.name];
+    const c: Change = { item, kind, tool, path: hs(file), action: 'none', notes: [] };
+    const record = (preexisting?: boolean) => (mm: Manifest) => { p.get(mm)[a.name] = { hash: a.hash, contentHash, armory: a.armory, at: nowIso(), ...(preexisting ? { preexisting: true } : {}) }; };
+    const diff = () => { c.before = cur; c.after = a.content; c.diff = unifiedDiff(cur || '', a.content, hs(file), 'armory'); c.stats = diffStats(cur || '', a.content); };
+    if (!rec && exists) {
+      if (curHash === contentHash) { c.action = 'none'; c.notes!.push('identical agent already on the node - Longhall starts tracking it (it was there before, so Longhall never deletes it)'); ops.push({ item, tool, run: () => {}, backup: [], record: record(true) }); }
+      else { c.action = 'skip'; c.conflicts = ['an agent with this name exists on the node and is not managed by Longhall - it is never overwritten; adopt it into the armory first']; diff(); }
+    } else if (rec && exists && curHash !== rec.contentHash && curHash !== contentHash && !opts.overwriteDrift) {
+      c.action = 'skip'; c.drift = ['the agent was changed on the node after Longhall wrote it']; diff();
+    } else if (curHash === contentHash) {
+      c.action = 'none';
+      if (!rec || rec.hash !== a.hash || rec.contentHash !== contentHash || rec.armory !== a.armory) ops.push({ item, tool, run: () => {}, backup: [], record: record(rec?.preexisting) });
+    } else {
+      c.action = exists ? 'update' : 'create';
+      diff();
+      if (rec && exists && curHash !== rec.contentHash) c.notes!.push('overwrites the change made on the node');
+      const content = a.content;
+      ops.push({ item, tool, run: () => { mkdirSync(agentsDir, { recursive: true }); atomicWrite(file, content); }, backup: exists ? [{ src: file, rel: `${p.backupRel}/${a.file}` }] : [], record: record(rec?.preexisting) });
+    }
+    changes.push(c);
+  }
+  for (const [name, rec] of Object.entries(recs)) {
+    if (wantAgents.has(name)) continue;
+    const item = agentItem(tool, name);
+    if (!inOnly(opts, item) || !AGENT_NAME.test(name)) continue;
+    const fname = agentFileName(tool, name);
+    const file = join(agentsDir, fname);
+    let isFile = false;
+    try { isFile = statSync(file).isFile(); } catch {}
+    const cur = isFile ? readText(file) : null;
+    const c: Change = { item, kind, tool, path: hs(file), action: 'unmanage', notes: [] };
+    if (cur === null) c.notes!.push('already gone from the node');
+    else if (rec.preexisting) c.notes!.push('the agent was on the node before Longhall - it stays, Longhall stops tracking it');
+    else if (sha256(cur) !== rec.contentHash) c.notes!.push('changed on the node - it stays, Longhall stops tracking it');
+    else { c.action = 'delete'; c.before = cur; c.after = null; c.diff = unifiedDiff(cur, '', hs(file), 'armory'); c.stats = diffStats(cur, ''); }
+    const del = c.action === 'delete';
+    ops.push({ item, tool, run: () => { if (del) rmSync(file, { force: true }); }, backup: del ? [{ src: file, rel: `${p.backupRel}/${fname}` }] : [], record: mm => { delete p.get(mm)[name]; } });
     changes.push(c);
   }
 }
@@ -407,7 +481,7 @@ function planMcp(p: PlanCtx & { ad: NodeToolAdapter; want: DesiredMcp[]; recs: R
 
 /** Desired state of one tool (0.12.0 server: `tools`; older servers: the claude / codex fields). */
 export function desiredTool(d: DesiredNode, tool: string): DesiredTool {
-  if (d.tools?.[tool]) return { rules: d.tools[tool].rules ?? null, skills: d.tools[tool].skills || [], mcp: d.tools[tool].mcp || [] };
+  if (d.tools?.[tool]) return { rules: d.tools[tool].rules ?? null, skills: d.tools[tool].skills || [], mcp: d.tools[tool].mcp || [], ...(Array.isArray(d.tools[tool].agents) ? { agents: d.tools[tool].agents } : {}) };
   if (tool === 'claude') return { rules: d.claudeMd, skills: d.skills || [], mcp: [] };
   if (tool === 'codex') return { rules: d.codexMd ?? null, skills: d.codexSkills || [], mcp: [] };
   return { rules: null, skills: [], mcp: [] };
@@ -456,6 +530,8 @@ export function plan(ctx: NodeCtx, desired0: DesiredNode, opts: PlanOpts = {}): 
     const viaClaude = t === 'codex' && enrolledFor(m, 'claude') && codexReadsClaudeSkills(ctx) ? seenThroughClaude(ctx, desired, changes, want.skills, notes) : undefined;
     planSkills({ ctx, opts, changes, ops, hs, prefix: ad.meta.skillPrefix, kind: ad.meta.skillKind, tool: t, dir: ad.skillsDir(ctx), backupRel: ad.skillsBackupRel, want: viaClaude ? want.skills.filter(s => !viaClaude.has(s.name)) : want.skills, recs: rec.skills, get: mm => mm.tools[t].skills, reserved: ad.builtinSkills(ctx), viaClaude });
     planMcp({ ctx, opts, changes, ops, hs, ad, want: want.mcp, recs: rec.mcp, store });
+    // 0.27.0: agents (absent field = an older hub: left alone)
+    planAgents({ ctx, opts, changes, ops, hs, tool: t, dir: ad.agentsDir(ctx), backupRel: ad.agentsBackupRel, want: want.agents, recs: rec.agents || {}, get: mm => (mm.tools[t].agents ||= {}) });
     if (t !== 'claude' && !enrolledFor(m, t)) for (const c of changes.slice(n0)) if (c.action !== 'none') (c.notes ||= []).push(`this node is not enrolled for ${ad.meta.label} - deploy skips it until the ${ad.meta.label} target is enrolled`);
   }
 
@@ -598,6 +674,13 @@ export function status(ctx: NodeCtx) {
       const h = hashDir(dir);
       if (h !== rec.hash) drift.push({ item: `${ad.meta.skillPrefix}${name}`, kind: ad.meta.skillKind, tool: t, path: hs(dir), state: h === null ? 'deleted' : 'modified', detail: { armory: rec.armory } });
     }
+    for (const [name, rec] of Object.entries(r.agents || {})) {
+      if (!AGENT_NAME.test(name)) continue;
+      const file = join(ad.agentsDir(ctx), agentFileName(t, name));
+      let cur: string | null = null;
+      try { if (statSync(file).isFile()) cur = readText(file); } catch {}
+      if (cur === null || sha256(cur) !== rec.contentHash) drift.push({ item: agentItem(t, name), kind: AGENT_ITEM_KIND[t], tool: t, path: hs(file), state: cur === null ? 'deleted' : 'modified', detail: { armory: rec.armory, name, tool: t } });
+    }
     if (Object.keys(r.mcp).length) {
       const path = ad.mcp.path(ctx);
       const parsed = ad.mcp.read(readText(realFile(path)));
@@ -612,6 +695,7 @@ export function status(ctx: NodeCtx) {
       enrolled: r.enrolled,
       rules: r.rules ? { path: hs(r.rules.path), at: r.rules.at, hash: r.rules.hash, layers: r.rules.layers } : null,
       skills: r.skills,
+      agents: r.agents || {},
       mcp: Object.fromEntries(Object.entries(r.mcp).map(([n, x]) => [n, { armory: x.armory, at: x.at, preexisting: !!x.preexisting, takenOver: !!x.takenOver }])),
       dir: hs(ad.home(ctx)),
     };
@@ -684,6 +768,28 @@ export function nodeFiles(ctx: NodeCtx, p: { kind: string; name?: string; tool?:
     const files = readDirFiles(dir);
     return { kind: 'skillAt', path: homeShort(home, dir), files: files.map(f => f.path), skillMd: readText(join(dir, 'SKILL.md')) };
   }
+  if (p.kind === 'agent') {
+    // 0.27.0: one agent file of a tool's user agents folder (read-only; accept drift, adopt). For Claude Code the file
+    // is the canon AGENT.md itself, so `files` and `hash` (the library hash) come with it.
+    const tool = p.tool || 'claude';
+    if (!isToolId(tool)) throw new Error(`tool: ${TOOL_IDS.join(' | ')}`);
+    const ad = adapter(tool);
+    if (!p.name || !AGENT_NAME.test(p.name)) throw new Error(`name: an agent name (letters, digits, . _ -)`);
+    const file = join(ad.agentsDir(ctx), agentFileName(tool, p.name));
+    let content: string | null = null;
+    try { if (statSync(file).isFile()) content = readText(file); } catch {}
+    if (content === null) throw new Error(`no agent ${p.name} in ${AGENT_DIRS[tool].user}`);
+    return { kind: 'agent', tool, name: p.name, path: homeShort(ctx.home, file), content, contentHash: sha256(content), ...(tool === 'claude' ? { files: agentCanonFiles(content), hash: filesHash(agentCanonFiles(content)) } : {}) };
+  }
+  if (p.kind === 'agentAt') {
+    // 0.27.0: read-only view of any agent file the inventory lists (user, project and plugin agents folders) - only a
+    // .md or .toml file inside HOME in an agents folder under a dot-folder of an agent tool
+    const file = realpathSync(String((p as any).path || ''));
+    const home = existsSync(ctx.home) ? realpathSync(ctx.home) : ctx.home;
+    if (!file.startsWith(home + '/') || !/\/\.(claude|codex|gemini|agents)\//.test(file) || !/\/agents\/[^/]+\.(md|toml)$/.test(file) || !statSync(file).isFile()) throw new Error('path: an agent file (.md or .toml in an agents folder) of an agent tool inside the home directory');
+    const content = readText(file) || '';
+    return { kind: 'agentAt', path: homeShort(home, file), content, contentHash: sha256(content) };
+  }
   if (p.kind === 'skill') return skillOf(adapter('claude'), p.name, 'skill');
   if (p.kind === 'codexSkill') return skillOf(adapter('codex'), p.name, 'codexSkill');
   if (p.kind === 'claudeMd') return rulesOf(adapter('claude'), 'claudeMd');
@@ -701,7 +807,7 @@ export function nodeFiles(ctx: NodeCtx, p: { kind: string; name?: string; tool?:
     for (const [base, rec] of Object.entries(m.projects)) one(rec.path, rec.owned, `project:${base}`);
     return { kind: 'settingsDrift', drift: out };
   }
-  throw new Error('kind: skill | claudeMd | settingsDrift | codexMd | codexSkill | toolSkill | toolRules');
+  throw new Error('kind: skill | claudeMd | settingsDrift | codexMd | codexSkill | toolSkill | toolRules | agent | agentAt');
 }
 
 export { expandHomeWith, parseMcpItem, TOOL_META };

@@ -4,11 +4,11 @@
 import { join } from 'node:path';
 import { type Weights, computeLU, computeUSD, luParts, pctFromLU, pctFromUSD, countsTowardWeekly } from '../../collector/src/lib/weights.mjs';
 import { loadWeightsFile, loadRoutinesFile } from '../../collector/src/lib/userconfig.mjs';
-import { aggregate, newAcc, type Acc, type MachineCfg } from '../../collector/src/lib/aggregate.mjs';
+import { aggregate, newAcc, shortPath, sessionLabel, type Acc, type MachineCfg } from '../../collector/src/lib/aggregate.mjs';
 import { calibration, sumWindow, type RateRec, type CalPoint } from '../../collector/src/lib/calibration.mjs';
 import { weekStartOf } from '../../collector/src/lib/weights.mjs';
 import type { RoutineDef } from '../../collector/src/lib/routines.mjs';
-import type { AnyRecord } from '../../collector/src/collect.mjs';
+import type { AnyRecord, SessionRecord } from '../../collector/src/collect.mjs';
 import { buildPeriods, buildFiveHour, suspectsOf, type RateRec5 } from './periods.mjs';
 import { systemTimeZone } from './config.mjs';
 
@@ -92,11 +92,123 @@ export function windowSummary(win: RawWindow, w: Weights, cal: Calib) {
 // % of the week from LU/USD counted toward the limit (Fable from a separate pool when weekly.separatePoolCounts = false)
 const accOut = (a: Acc, w: Weights, cal: Calib) => ({ ...a, pctLu: (a.luWeekly ?? a.lu) / cal.luPerPercent, pctUsd: (a.usdWeekly ?? a.usd) / cal.usdPerPercent, pctLuPrior: pctFromLU(a.luWeekly ?? a.lu, w), pctUsdPrior: pctFromUSD(a.usdWeekly ?? a.usd, w) });
 
+/** 0.28.5: a record of the machine owner's own login (records of an account profile's sessions carry `profile`). */
+export const isOwnerRecord = (r: AnyRecord): boolean => !(r as any).profile;
+
+/** 0.24.4: a reconciled limit as the session usage needs it (0.28.5: with its % and reading times for the calibration). */
+export interface AccountLimit {
+  provider: string; limitId: string; resetsAt: string | null;
+  usedPct?: number | null; state?: string;
+  value?: { usedPct: number; at: string } | null; fresh?: { at: string } | null; midReset?: string;
+}
+
+/**
+ * 0.24.4: an account's Claude week and current 5-hour window from its own limit readings: the week runs for 7 days up to
+ * the weekly reset, the 5-hour window for 5 hours up to its reset (only while it runs).
+ */
+export function profileWindows(limits: AccountLimit[], nowMs = Date.now()): { weekStartMs: number | null; weekEndMs: number | null; fiveHour: { start: number; end: number } | null } {
+  const at = (id: string) => { const l = limits.find(x => x.provider === 'anthropic' && x.limitId === id); const t = l?.resetsAt ? Date.parse(l.resetsAt) : NaN; return Number.isFinite(t) ? t : null; };
+  const week = at('anthropic:week:all');
+  const fh = at('anthropic:5h');
+  return {
+    weekStartMs: week != null && week > nowMs ? week - 7 * 86400e3 : null,
+    weekEndMs: week != null && week > nowMs ? week : null,
+    fiveHour: fh != null && fh > nowMs && fh - 5 * 3600e3 <= nowMs ? { start: fh - 5 * 3600e3, end: fh } : null,
+  };
+}
+
+/**
+ * 0.28.5: below this weekly % an account profile's reading is too coarse to calibrate on (readings are whole percent, so
+ * at 1% the LU per 1% could be off by half or more). The same floor as the owner's status line calibration (5%).
+ */
+export const PROFILE_CALIB_MIN_PCT = 5;
+
+/**
+ * 0.28.5: the LU (and USD) per 1% of an account profile's weekly limit: the LU of that profile's records (models counted
+ * toward the weekly limit) from the start of its current week up to the time of its `anthropic:week:all` reading,
+ * divided by that reading's %. The reading time is when the value was read (the highest reading of the window, earliest
+ * on a tie), else its newest reading, else now. Null: no current week reading, the week unknown, the % below
+ * PROFILE_CALIB_MIN_PCT, or no LU of that profile before the reading. The account's limit also counts claude.ai chat and
+ * the app, which the collector does not see - as with the owner, LU per 1% comes out a little low.
+ */
+export function profileCalibration(profile: string, records: AnyRecord[], limits: AccountLimit[], w: Weights, nowMs = Date.now()): Calib | null {
+  const wk = limits.find(l => l.provider === 'anthropic' && l.limitId === 'anthropic:week:all');
+  const win = profileWindows(limits, nowMs);
+  const pct = wk?.usedPct;
+  if (!wk || win.weekStartMs == null || wk.state === 'expired' || typeof pct !== 'number' || !(pct >= PROFILE_CALIB_MIN_PCT)) return null;
+  const readAt = Date.parse(wk.value?.at || wk.fresh?.at || '');
+  const at = Number.isFinite(readAt) ? Math.min(readAt, nowMs) : nowMs;
+  const mid = wk.midReset ? Date.parse(wk.midReset) : NaN;
+  const from = Number.isFinite(mid) && mid > win.weekStartMs ? mid : win.weekStartMs;
+  if (at <= from) return null;
+  const own = records.filter(r => (r as any).profile === profile);
+  const s = sumWindow(own, w, from, at);
+  if (!(s.lu > 0)) return null;
+  const usdPer = s.usd > 0 ? s.usd / pct : (s.lu / pct) * (w.weekly.usdPerPercent / w.weekly.luPerPercent);
+  return { luPerPercent: s.lu / pct, usdPerPercent: usdPer, source: 'measured', label: `${profile} account: ${pct}% of the week at ${new Date(at).toISOString()}`, at: new Date(at).toISOString() };
+}
+
+/**
+ * 0.28.5: per account profile with records: its current week (from its own limit reading), the calibration in use
+ * (this computation's, else the last stored one) and its sessions in that week with LU and % of that account's week.
+ * When the account's week is unknown the sessions of the report's rolling window are listed, without %.
+ */
+export function buildProfileUsage(records: AnyRecord[], limitsOf: (profile: string) => AccountLimit[], stored: Record<string, Calib>, w: Weights, sinceMs: number, untilMs: number) {
+  const names = [...new Set(records.map(r => (r as any).profile).filter((p): p is string => typeof p === 'string' && !!p))].sort();
+  const ignore = new Set(w.ignoreModels || []);
+  return names.map(profile => {
+    const limits = limitsOf(profile);
+    const win = profileWindows(limits, untilMs);
+    const wk = limits.find(l => l.provider === 'anthropic' && l.limitId === 'anthropic:week:all');
+    const measured = profileCalibration(profile, records, limits, w, untilMs);
+    const cal = measured || stored[profile] || null;
+    const from = win.weekStartMs ?? sinceMs;
+    const meta = new Map<string, SessionRecord>();
+    const by = new Map<string, { machine: string; sessionId: string; lu: number; usd: number; luWeekly: number; usdWeekly: number; msgs: number; first: number; last: number }>();
+    let lu = 0, usd = 0, luWeekly = 0;
+    for (const r of records) {
+      if ((r as any).profile !== profile) continue;
+      if (r.t === 'session' && r.file === 'main') { meta.set(`${r.machine}|${r.sid}`, r); continue; }
+      if (r.t !== 'msg' || ignore.has(r.model)) continue;
+      const t = Date.parse(r.ts);
+      if (!(t >= from && t <= untilMs)) continue;
+      const k = `${r.machine}|${r.sid}`;
+      const x = by.get(k) || { machine: r.machine, sessionId: r.sid, lu: 0, usd: 0, luWeekly: 0, usdWeekly: 0, msgs: 0, first: t, last: t };
+      const j = computeLU(r, w), u = computeUSD(r, w) ?? 0;
+      x.lu += j; x.usd += u; x.msgs++; x.first = Math.min(x.first, t); x.last = Math.max(x.last, t);
+      if (countsTowardWeekly(r.model, w)) { x.luWeekly += j; x.usdWeekly += u; luWeekly += j; }
+      lu += j; usd += u;
+      by.set(k, x);
+    }
+    const pctOf = (v: number) => (cal ? v / cal.luPerPercent : null);
+    const sessions = [...by.values()].sort((a, b) => b.lu - a.lu).slice(0, 25).map(x => {
+      const m = meta.get(`${x.machine}|${x.sessionId}`);
+      return {
+        machine: x.machine, sessionId: x.sessionId, label: sessionLabel(m), project: shortPath(m?.cwd ?? m?.projectDir ?? '?'),
+        lu: x.lu, usd: x.usd, msgs: x.msgs, pctLu: pctOf(x.luWeekly), pctUsd: cal ? x.usdWeekly / cal.usdPerPercent : null,
+        first: new Date(x.first).toISOString(), last: new Date(x.last).toISOString(),
+      };
+    });
+    return {
+      profile,
+      weekStart: win.weekStartMs != null ? new Date(win.weekStartMs).toISOString() : null,
+      weekEnd: win.weekEndMs != null ? new Date(win.weekEndMs).toISOString() : null,
+      usedPct: wk && wk.state !== 'expired' && typeof wk.usedPct === 'number' ? wk.usedPct : null,
+      readingAt: wk?.value?.at || wk?.fresh?.at || null,
+      calibration: cal, measured: !!measured,
+      lu, usd, pctLu: pctOf(luWeekly), sessionCount: by.size, sessions,
+    };
+  });
+}
+
 /**
  * Weekly report from raw collector records (many machines). The collector gets days+7 days so the calibration has the
- * full previous limit week (as in report.mts).
+ * full previous limit week (as in report.mts). 0.28.5: every owner table, period and calibration uses the owner's records
+ * only; an account profile's records go to `profiles` (buildProfileUsage) with their own account's week and calibration.
  */
-export function buildUsageReport(input: { records: AnyRecord[]; rateLimits: RateRec[]; machines: string[]; errors: Record<string, string>; days: number; untilMs: number; tz?: string }, w: Weights, routines: RoutineDef[]) {
+export function buildUsageReport(input: { records: AnyRecord[]; rateLimits: RateRec[]; machines: string[]; errors: Record<string, string>; days: number; untilMs: number; tz?: string; profileLimits?: (profile: string) => AccountLimit[]; profileCalib?: Record<string, Calib> }, w: Weights, routines: RoutineDef[]) {
+  const all = input.records;
+  input = { ...input, records: all.filter(isOwnerRecord) };
   const tz = input.tz || systemTimeZone();
   const sinceMs = input.untilMs - input.days * 86400e3;
   const collectSinceMs = sinceMs - 7 * 86400e3;
@@ -150,6 +262,7 @@ export function buildUsageReport(input: { records: AnyRecord[]; rateLimits: Rate
     fiveHour: buildFiveHour({ records: input.records, rateLimits: input.rateLimits as RateRec5[], untilMs: input.untilMs, sinceMs: input.untilMs - 7 * 86400e3, tz }, w),
     unknownModels: [...agg.unknownModels],
     calibration: { inUse, prior: priorCalib(w), points: cal.pts, latest: cal.latest, markdown: cal.md, separatePool: { models: w.weekly.separatePoolModels || [], counts: w.weekly.separatePoolCounts !== false, variants: cal.variants } },
+    profiles: buildProfileUsage(all, input.profileLimits || (() => []), input.profileCalib || {}, w, sinceMs, input.untilMs),
   };
 }
 

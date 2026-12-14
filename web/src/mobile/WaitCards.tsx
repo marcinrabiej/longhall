@@ -7,9 +7,12 @@ import { sessPath } from '../api';
 import { asyncAnswerText, asyncDenialText, type AsyncQuestion } from '../asyncQuestions';
 import { LinkedText } from '../components/LinkedText';
 import { Markdown } from '../components/Markdown';
+import { MessageQuote } from '../components/MessageQuote';
+import { parseMessage, quotedPreview } from '../messageQuote';
 import { toolSummary } from '../components/ToolCall';
 import type { PermissionRequest, TuiDialog } from '../types';
-import { relTime, toolDetail, toolLine, type WaitItem } from './present';
+import { answeredEcho, forgetAnswered, noteAnswered, relTime, toolDetail, toolLine, type WaitItem } from './present';
+import type { SessionNode } from '../types';
 import type { Confirm } from './ui';
 
 export type Ask = (c: Confirm) => void;
@@ -68,13 +71,18 @@ const expires = (iso: string | undefined) => { const t = iso ? Date.parse(iso) -
 
 /** 0.26.9: an answered card hides at once and the answer goes in the background; when the hub refuses it (or
  * Antigravity kept its dialog open) the card comes back and the error shows. 0.26.12 (owner, 6.12): it collapses at
- * once to one line with the answer (instead of vanishing) until the hub drops the request. */
-function useAnswered(env: CardEnv): [string | null, CardEnv] {
+ * once to one line with the answer (instead of vanishing) until the hub drops the request. 0.26.21: the answer is
+ * also remembered for the session (`mark`), so the card the hub shows for a few seconds after it drops the request
+ * (the terminal dialog of the same question, or the form the tree still lists) stays this one line. */
+function useAnswered(env: CardEnv, mark?: { machine: string; sessionId: string; session?: SessionNode | null; form?: string }): [string | null, CardEnv] {
   const [answered, setAnswered] = useState<string | null>(null);
   return [answered, { ...env, ask: c => {
-    setAnswered(c.summary || c.title.replace(/\?$/, ''));
+    const text = c.summary || c.title.replace(/\?$/, '');
+    setAnswered(text);
+    if (mark) noteAnswered(mark.machine, mark.sessionId, text, mark.session, mark.form ?? null);
+    const back = () => { setAnswered(null); if (mark) forgetAnswered(mark.machine, mark.sessionId, text); };
     env.ask({ ...c, run: async () => {
-      try { const r: any = await c.run(); if (r?.closed === false) setAnswered(null); } catch (e) { setAnswered(null); throw e; }
+      try { const r: any = await c.run(); if (r?.closed === false) back(); } catch (e) { back(); throw e; }
     } });
   } }];
 }
@@ -84,8 +92,11 @@ function Answered({ text }: { text: string }) {
 }
 
 export function WaitCard({ item, env: outer }: { item: WaitItem; env: CardEnv }) {
-  const [answered, env] = useAnswered(outer);
+  // only an answered request leaves an echo: a terminal dialog answered here keeps its own card (and its line)
+  const [answered, env] = useAnswered(outer, item.req ? { machine: item.machine, sessionId: item.sessionId, session: item.session } : undefined);
   if (answered != null) return <Answered text={answered} />;
+  const echo = answeredEcho(item);
+  if (echo != null) return <Answered text={echo} />;
   if (item.req) {
     switch (item.kind) {
       case 'question': return <QuestionCard machine={item.machine} req={item.req} env={env} />;
@@ -120,7 +131,7 @@ function PermissionCard({ machine, req, env, codex }: { machine: string; req: Pe
   </Card>;
 }
 
-type Q = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
+type Q = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string; preview?: string }[] };
 function QuestionCard({ machine, req, env }: { machine: string; req: PermissionRequest; env: CardEnv }) {
   const questions: Q[] = Array.isArray(req.toolInput?.questions) ? req.toolInput.questions : [];
   const [answers, setAnswers] = useState<Record<number, string[]>>({});
@@ -131,7 +142,10 @@ function QuestionCard({ machine, req, env }: { machine: string; req: PermissionR
   const send = (picks: string[]) => env.ask({ title: 'Send this answer?', summary: questions.map((q, i) => `${q.header || q.question} → ${picks[i]}`).join(' · '),
     detail: `${label} · ${machine}\n${questions.map((q, i) => `${q.header || q.question}\n→ ${picks[i]}`).join('\n\n')}`, run: () => env.post(respondPath(machine, req.id), { decision: 'allow', answers: picks }) });
   // 0.26.12 (owner, 6.12): one question with one choice - a tap on an option is the answer, like Claude Code itself
-  const oneTap = questions.length === 1 && !questions[0].multiSelect;
+  // 0.28.0 (owner, 9.12.2026, #10240: a mail was approved with one tap, its text never shown): a form whose options
+  // carry a text to read (a preview) shows it and is never answered with one tap
+  const hasPreview = questions.some(q => q.options?.some(o => o.preview?.trim()));
+  const oneTap = questions.length === 1 && !questions[0].multiSelect && !hasPreview;
   // 0.26.14 (owner, 6.12): long option notes show one line until "Show all"; the options stay in view.
   // 0.26.19 (owner, 7.12): the question itself is always shown whole - never clamped.
   const [full, setFull] = useState(false);
@@ -146,20 +160,32 @@ function QuestionCard({ machine, req, env }: { machine: string; req: PermissionR
       <button type="button" className="m-btn m-btn-primary" disabled={!env.enabled || !ready} onClick={() => send(choices)}>Send answer</button>
       <button type="button" className="m-btn m-btn-danger-outline" disabled={!env.enabled} onClick={decline}>Decline</button>
     </>}>
-    {questions.map((q, i) => <fieldset key={i} className={`m-q${long && !full ? ' m-q-compact' : ''}`} disabled={!env.enabled}>
+    {questions.map((q, i) => { const quote = quotedPreview(q.options); return <fieldset key={i} className={`m-q${long && !full ? ' m-q-compact' : ''}`} disabled={!env.enabled}>
       <legend><LinkedText text={q.question} /></legend>
+      {quote && <MessageQuote msg={quote.msg} />}
       {(long || compact) && i === 0 && <div className="m-q-links">
         {long && <button type="button" className="m-link-btn m-q-more" data-testid="question-more" onClick={() => setFull(!full)}>{full ? 'Show less' : 'Show all'}</button>}
         {compact && <button type="button" className="m-link-btn m-q-decline" data-testid="question-decline" disabled={!env.enabled} onClick={decline}>Decline</button>}
       </div>}
       {q.options?.map(o => <label className="m-option" key={o.label}>
         <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${req.id}-${i}`} checked={(answers[i] || []).includes(o.label)} onChange={() => oneTap ? send([o.label]) : setAnswers(a => ({ ...a, [i]: q.multiSelect ? (a[i] || []).includes(o.label) ? a[i].filter(v => v !== o.label) : [...(a[i] || []), o.label] : [o.label] }))} />
-        <span><span className="m-option-label">{o.label}</span>{o.description && <span className="m-option-desc"><LinkedText text={o.description} /></span>}</span>
+        <span><span className="m-option-label">{o.label}</span>{o.description && <span className="m-option-desc"><LinkedText text={o.description} /></span>}<PhonePreview text={o.preview} quoted={quote?.text} earlier={q.options!.slice(0, q.options!.indexOf(o)).map(x => x.preview?.trim())} /></span>
       </label>)}
       <OtherField label={`Other answer${questions.length > 1 ? ` ${i + 1}` : ''}`} placeholder="Other answer" value={other[i] || ''} disabled={!env.enabled} machine={machine} sessionId={req.sessionId || ''} env={env}
         onChange={v => { setOther(o => ({ ...o, [i]: v })); if (!q.multiSelect && v) setAnswers(a => ({ ...a, [i]: [] })); }} />
-    </fieldset>)}
+    </fieldset>; })}
   </Card>;
+}
+
+/** 0.28.0: an option's preview on the phone - the quoted message is referred to, a repeated text too. */
+function PhonePreview({ text, quoted, earlier }: { text?: string; quoted?: string | null; earlier: (string | undefined)[] }) {
+  const t = text?.trim();
+  if (!t) return null;
+  if (t === quoted) return <span className="m-option-desc" data-testid="opt-preview-quoted">Sends the message quoted above.</span>;
+  const same = earlier.indexOf(t);
+  if (same >= 0) return <span className="m-option-desc" data-testid="opt-preview-same">Same content as option {same + 1}.</span>;
+  const msg = parseMessage(t);
+  return msg ? <MessageQuote msg={msg} testId="opt-preview-msg" /> : <pre className="m-pre" data-testid="opt-preview">{t}</pre>;
 }
 
 function PlanCard({ machine, req, env }: { machine: string; req: PermissionRequest; env: CardEnv }) {
@@ -217,7 +243,7 @@ function DialogCard({ machine, sessionId, dialog, lead, env, agy }: { machine: s
 
 /** Async question form (Codex request_user_input, Claude forms): answered with a confirmed message to the session. */
 export function AsyncFormCard({ machine, sessionId, form, env: outer }: { machine: string; sessionId: string; form: AsyncQuestion; env: CardEnv }) {
-  const [answered, env] = useAnswered(outer);
+  const [answered, env] = useAnswered(outer, { machine, sessionId, form: form.id });
   const [picked, setPicked] = useState<Record<number, string>>({});
   const sendForm = (list: string[]) => { let text = ''; try { text = asyncAnswerText(form, list); } catch { return; }
     env.ask({ title: 'Send this answer?', summary: form.questions.map((q, i) => `${q.title} → ${list[i]}`).join(' · '), detail: `${env.sessionLabel} · ${machine}\n${form.questions.map((q, i) => `${q.title}\n→ ${list[i]}`).join('\n\n')}`, run: () => env.send(machine, sessionId, text) }); };

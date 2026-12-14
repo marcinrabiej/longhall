@@ -284,7 +284,7 @@ A role's `roles/<role>/longhall.json` may list skills by reference instead of co
 - Copies in `roles/<role>/skills/` keep working. When a copy and a reference share a name, the copy wins (preview note "copy in role").
 - **Delivery.** The hub delivers the role's own files with `longhall.json` rewritten without the `skills` key (agents before 0.23.0 refuse unknown keys), a copy of every referenced library skill under `skills/<name>/` (never the skill's own `longhall.json`), and a generated `library.json` that records each library skill's section, hash and reference and each `repo:` reference. `repo:` references are only recorded; the hub copies nothing from a project. A changed referenced skill changes the role's hash, so the next deploy updates the role. This works with node mappings and with `bindings.json`; roles inside a team plugin (team directory mappings) do not resolve references.
 - **Loaded once.** When a session starts (Claude Code create and restart, Codex thread start and resume, Antigravity role injection), the agent compares each library skill of the role with what the session already sees: Claude Code `~/.claude/skills` and `.claude/skills` of the session directory and its parents up to the checkout root; Codex `<CODEX_HOME>/skills`, `~/.agents/skills` and `.agents/skills` up the tree; Antigravity `~/.gemini/config/skills`, `~/.agents/skills` and `.agents/skills` up the tree. A skill the session sees with the same hash is left out of the role (it is loaded once). A skill the session sees with other content is also left out, and the session keeps its own version, with a note (`role <role>: skill differs (library <section>/<name>) not added - the session already has a different <name> in <dir>, which it keeps`). A `repo:` reference is left out inside that project (also in a linked worktree), loaded from the machine's checkout of the project when the session runs elsewhere, and skipped with a note when the machine has no checkout or the checkout has no such skill. Copies in the role folder are always added, as before. Claude Code returns the notes from `sessions.create` and restart, Codex from its create; Antigravity writes them to the agent log.
-- In a shared project `CLAUDE.md`, put a library ID such as `example/review` in backticks. The explicit `skill:example/review` spelling also reports an unavailable ID when its section is absent from the machine. At start and resume, Longhall maps IDs to Claude skill invocations or to the selected files for Codex and Antigravity. References resolve relative to that copy of `SKILL.md`.
+- In a shared project `CLAUDE.md`, name a skill by its plain name in backticks (`review`), the way every tool already knows it. Do not put library IDs into shared repositories: outside Longhall they name nothing. At start and resume, Longhall lists the session's library skills as name, ID and the selected copy (a Claude skill invocation, or the file for Codex and Antigravity), so a plain name reaches the same copy in all three tools; when two copies share a name, the list marks it and the ID picks one. Library IDs such as `example/review` or `repo:<project id>/review` still resolve, for private instructions. The explicit `skill:example/review` spelling also reports an unavailable ID when its section is absent from the machine. References resolve relative to that copy of `SKILL.md`.
 - Open **Session skills** in a managed session's details for its recorded role, global and project skills. The SHA-256 covers the selected tree, including references. Expanding a skill shows the path, delivery method, duplicate or version-conflict notes and any observed invocation or file read. Evidence requires a matching tool result in the latest 400 transcript entries since the recorded launch. Older sessions acquire a snapshot on their next Longhall resume.
 - The library shows each role's references (`skillRefs`) with a status: `loaded-once` (delivered globally with the same content wherever the role goes), `with-role` (comes with the role), `in-project` (a `repo:` reference), `conflict` (a global skill of that name with other content on a machine the role goes to) and `missing`, plus per machine whether the deploy delivers the role and the same-named global skill.
 
@@ -395,6 +395,30 @@ Not implemented: import from a plain URL of one `SKILL.md` (`type: "url"` is ref
 
 **Connect to library** (`POST /api/armory/library/connect`, admin) is for a skill that so far lives only in a project repository: in one step it imports `<checkout>/.claude/skills/<name>` from the chosen machine (origin `project`) into a section and adds a `repo` binding for that project and machine. The place then shows `not in repo` until a prepared branch that adds the marker entry is merged. If the import succeeds but the binding write fails (for example the file changed meanwhile), the answer is 409 `PARTIAL`: tick the machine in Where it goes.
 
+### Agents (0.27.0)
+
+Custom subagents ("agents") are the third library item next to skills and roles, with the same bindings (target `all`, project mode `link`, project mode `repo`), tool switches, pending list, automatic deploy, import and "Connect to library".
+
+**Layout.** `agents/<name>/AGENT.md` is a Claude Code subagent file: frontmatter `name` (equal to the folder name), `description`, optional `tools`, `model`, `color`; the body is the prompt. The optional `agents/<name>/longhall.json` stays in the armory and is never delivered: `{"tools": {"only" | "except": [...]}, "codex": {"model", "model_reasoning_effort"}, "antigravity": {"model": "inherit" | "flash" | "pro", "tools": [...]}, "source": {...}}`. No other file is allowed in the folder. The library hash of an agent is the hash of `AGENT.md` alone. An agent that cannot be delivered (no frontmatter, a missing name or description, an empty prompt, a name that differs from the folder, invalid `longhall.json`) is listed with `errors` and is not deployed.
+
+**Rendering per tool.** The hub renders; agents only write what they are given and compare the content hash for drift.
+
+| Tool | User folder | Project folder | File |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/agents` (the Claude config directory) | `.claude/agents` | `<name>.md`: `AGENT.md` unchanged |
+| Codex | `~/.codex/agents` (the Codex home) | `.codex/agents` | `<name>.toml`: `name`, `description`, `model` and `model_reasoning_effort` from `longhall.json`, the prompt as `developer_instructions` |
+| Antigravity | `~/.gemini/config/plugins/longhall/agents` (Longhall's own plugin) | `.agents/agents` | `<name>.md` with `subagent: true`, `mainAgent: false`, the tools mapped from Claude Code names (`Read`, `Glob`, `Grep`, `LS` to `read_file`; `Edit`, `MultiEdit`, `NotebookEdit` to `edit_file`; `Write` to `write_file`; `Bash` to `run_command`, `manage_task`; `WebSearch`, `WebFetch` to `search_web`), or `antigravity.tools` from `longhall.json` |
+
+The Codex and Antigravity files start with a line saying they are generated from the armory agent: edit the agent in the library, not there.
+
+**Checked with the installed tools (8.12.2026).** Codex 0.171 reads user-level agents from `~/.codex/agents` (the agent appears as an `agent_type` of `spawn_agent`, a name with hyphens works). In the same tests it did not load project agents from `.codex/agents` (with the project trusted, `multi_agent_v2` on or off), so a Codex project place is written for newer Codex versions but may not be seen yet; bind the agent to Codex through All projects if Codex must have it now. Whether Antigravity loads agents from Longhall's plugin folder is not confirmed yet; its project folder `.agents/agents` follows Antigravity's documented layout.
+
+**What does not map.** Codex has no per-agent tool list: an agent restricted to read-only tools in Claude Code can still write in Codex, so do not rely on `tools` for safety there. Model names are not translated: `model` in `AGENT.md` reaches Claude Code only, Codex and Antigravity get a model only from `longhall.json`. Unknown Claude Code tools are dropped for Antigravity; an agent without `tools` gets every mapped Antigravity tool. The names `self`, `browser`, `research`, `deepagent` and `review-agent` are Antigravity's own agents: such an agent is not delivered to Antigravity (the other tools get it). That Antigravity loads agents from Longhall's plugin folder at user level is not confirmed yet.
+
+**Places.** A binding with target `all` gives the places `node|<tool>|agent:<name>` in the check (only for the tools the agent is rendered for); deploy item ids are `agent:<name>`, `codex-agent:<name>` and `antigravity-agent:<name>` (kinds `agent`, `codexAgent`, `antigravityAgent`), and the pending list groups them under `agent:<section>/<name>`. Mode `link` writes the rendered file into each bound tool's project folder in the checkout and its worktrees (git exclude block and ownership file as for skills; a changed file is drift, never overwritten silently). Mode `repo` keeps the files in the repository: "Prepare branch" writes the canon `.claude/agents/<name>.md` always (the marker `.claude/agents/.library.json` and the states follow it) plus `.codex/agents/<name>.toml` and `.agents/agents/<name>.md` for the bound tools, in one commit on a new branch; the place is `in sync` only when those rendered files in the default branch are the current renderings too. "Accept" takes `.claude/agents/<name>.md` back into `AGENT.md`; the rendered files are never read back. Accepting drift works the same way: a changed Claude Code agent file goes back into `AGENT.md`, a changed Codex or Antigravity file has to be copied by hand or overwritten.
+
+**Editing, import, connect.** `POST /api/armory/library/agent` replaces `AGENT.md` (and `longhall.json` when it is sent; otherwise it is kept) with the hash read from `GET /api/armory/library/agent`, or creates an agent with `create: true`; an undeliverable result is refused (`BAD_AGENT`). Removing an agent goes through the armory file routes and is refused while a binding names it (`BOUND`). Imports and "Connect to library" take `kind: "agent"`: from a project checkout (`.claude/agents/<name>.md`, listed by `GET /api/armory/library/project-agents`) or from git (a `.md` file or a folder with `AGENT.md`); a machine's own agents folder is not an import source. The name defaults to the frontmatter name; an import under another name is refused until the frontmatter matches.
+
 ### Visibility snapshots
 
 Library changes are meant to keep what sessions see the same, or change it on purpose. Visibility shows, per machine x tool (`claude`, `codex`, `antigravity`) x place (outside every project, and every registry project), the skills a session there sees, by name and content hash: the tool's global folder (for Codex also `~/.claude/skills` when `~/.agents/skills` links to it), plus `.claude/skills` (Claude Code) or `.agents/skills` (Codex, Antigravity) of the project's checkout. Names seen in two folders are listed as duplicates. Plugin, role and claude.ai skills are not counted. A place that cannot be read has a state (`offline`, `old-agent`, `error`, or the project's cell state such as `missing`) instead of a list.
@@ -412,6 +436,7 @@ The hub checks agent feature flags per machine:
 | `library-projects` | each machine: link-mode project targets | Nothing is written in that machine's checkouts; its rows show `old agent`. |
 | `library-repo-copy` | the machine with the checkout: repo-mode status, prepare and accept | Rows show `old agent`; prepare and accept answer 501 `UNSUPPORTED`. |
 | `library-import` | the machine holding the target armory: git imports | Git import answers 501 `UNSUPPORTED`; project and machine imports work. |
+| `library-agents` | each machine: agents in the tools' folders, project agent places, repo-mode agents, project agent lists, agent imports | The hub leaves the agent fields out of that machine's desired state (the agent ignores agents and changes nothing it holds) and the preview says so; agent places show `old agent`; agent prepare, accept, import and connect answer 501 `UNSUPPORTED`; the machine is listed as `old agent` in project agents. |
 
 Rolling the hub back to the previous version:
 
@@ -421,6 +446,7 @@ Rolling the hub back to the previous version:
 - **Repo-mode skills** are plain files in the repositories and stay; prepared branches and worktrees stay. An older hub has no prepare or accept.
 - **Import origins** (`source` in a skill's `longhall.json`) are accepted by an older hub, which ignores the key.
 - **Visibility snapshots** stay in the kv store unused.
+- **Agents** (0.27.0): a hub before 0.27.0 refuses a `bindings.json` with `"kind": "agent"` (`BAD_BINDINGS`), which stops every deploy. Before rolling the hub back below 0.27.0, remove the agent bindings (the `agents/` folders can stay: an older hub ignores them). Agent files already on the machines stay where they are until the hub is upgraded again or they are removed by hand.
 
 ### Speed and freshness (0.23.3)
 
@@ -462,19 +488,22 @@ Role files are read and written through `GET` and `POST /api/armory/library/role
 
 | Route | Scope | Purpose |
 | --- | --- | --- |
-| `GET /api/armory/library[?refresh=1]` | `read` | Sections (skills with origin, roles with references, `skillList`, `settingsHash`), bindings, source and `sourceNote`, `bindingsFile` (records, errors, notes, `hash`), `deployBlocked`, `derivedBindings`, `projectPlaces` (link and repo rows), `inProjects`, `check` (`stored`, `mappings`, `delivery`), nodes, tools. |
+| `GET /api/armory/library[?refresh=1]` | `read` | Sections (skills with origin, roles with references, `skillList`, `settingsHash`, agents with `errors`), bindings, source and `sourceNote`, `bindingsFile` (records, errors, notes, `hash`), `deployBlocked`, `derivedBindings`, `projectPlaces` (link and repo rows), `inProjects`, `check` (`stored`, `mappings`, `delivery`), nodes, tools. |
 | `POST /api/armory/library/bindings/init` | admin | Use bindings.json: preview, `confirm: true` writes. |
 | `POST /api/armory/library/bindings` | admin | Binding ops (`set`, `tool`, `mode`, `remove`, `add`) with `expectHash`. |
 | `GET /api/armory/library/skill?section&name` | `read` | A library skill's files, `hash`, `libraryHash`, metadata, origin. |
 | `POST /api/armory/library/skill` | admin | Replace a skill's files. |
 | `POST /api/armory/library/role-skills` | admin | Add or remove role skill references. |
+| `GET /api/armory/library/agent?section&name` | `read` | A library agent: files (`AGENT.md`, `longhall.json`), `hash`, `libraryHash`, metadata, `errors`, origin, and `rendered` per tool (`{file, dir, projectDir, content, contentHash}` or `{error}`). |
+| `POST /api/armory/library/agent` | admin | Replace an agent's `AGENT.md` / `longhall.json` (`expectHash`), or create one (`create: true`). |
+| `GET /api/armory/library/project-agents[?project]` | `read` | The agents in `.claude/agents` of the registered projects' checkouts on every machine with `library-agents`, with the library section when one is connected. |
 | `GET /api/armory/library/pending` | `read` | What a deploy would change on every machine. |
 | `POST /api/armory/library/deploy` | admin | Deploy all machines with pending changes. |
-| `POST /api/armory/library/import` | admin | Import a skill (project, machine, git). |
-| `POST /api/armory/library/connect` | admin | Import a repository skill and bind it in mode `repo`. |
+| `POST /api/armory/library/import` | admin | Import a skill (project, machine, git) or, with `kind: "agent"`, an agent (project, git). |
+| `POST /api/armory/library/connect` | admin | Import a repository skill (or agent, `kind: "agent"`) and bind it in mode `repo`. |
 | `GET /api/armory/library/repo/status?project&machine&fetch` | `read` | Repo-mode states of a project. |
-| `POST /api/armory/library/repo/prepare` | admin | Prepare a branch (dry run without `confirm`). |
-| `POST /api/armory/library/repo/accept` | admin | Accept a repository version into the library. |
+| `POST /api/armory/library/repo/prepare` | admin | Prepare a branch (dry run without `confirm`); `kind: "agent"` with `agents` instead of `skills`. |
+| `POST /api/armory/library/repo/accept` | admin | Accept a repository version into the library (`kind: "agent"`: `.claude/agents/<name>.md`). |
 | `GET /api/armory/library/visibility[?refresh=1&compare=<id>]` | `read` | What sessions see; comparison with a snapshot. |
 | `POST /api/armory/library/visibility/snapshot` | admin | Save a snapshot. |
 | `GET /api/armory/library/visibility/snapshots` | `read` | List snapshots, newest first. |
@@ -483,7 +512,7 @@ Role files are read and written through `GET` and `POST /api/armory/library/role
 
 ### MCP
 
-The dispatcher MCP tool `armory` has a read-only action `library`: sections with counts, the source (`bindings.json in <armory>` or the node mappings, marked when invalid), bindings, the check, role skill references with their status, project places (link rows and repo rows with their state and a ready branch), and the pending changes (`Waiting for deploy: N change(s) ...`, repository places that need a branch). It has no write action: sessions propose changes (`armory propose`, including `bindings.json`), and the user edits and deploys in the panel.
+The dispatcher MCP tool `armory` has a read-only action `library`: sections with counts (skills, roles and, from 0.27.0, agents with their bindings and errors), the source (`bindings.json in <armory>` or the node mappings, marked when invalid), bindings, the check, role skill references with their status, project places (link rows and repo rows with their state and a ready branch), and the pending changes (`Waiting for deploy: N change(s) ...`, repository places that need a branch). It has no write action: sessions propose changes (`armory propose`, including `bindings.json`), and the user edits and deploys in the panel.
 
 ## MCP servers (0.12.0)
 

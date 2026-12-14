@@ -141,6 +141,33 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     await ctx.close();
   });
 
+  await step(engine, '0.27.8: with another account active, the Account field lists every account (the active one marked) and the default one can be named', async () => {
+    const { page, ctx, st } = await open(browser, { width: 1400, height: 900 });
+    st.active = 'anna';
+    await page.reload();
+    await page.locator('[data-testid="profile-switch"]').waitFor({ timeout: 15000 });
+    for (const [pick, want] of [['', undefined], ['default', 'default'], ['anna', 'anna']]) {
+      st.posts.length = 0;
+      await page.locator('[data-testid="new-session"]').click();
+      const acc = page.locator('[data-testid="ns-account"]');
+      await acc.waitFor();
+      assert.deepEqual(await acc.locator('option').allInnerTexts(), ['Anna (active)', 'Marcin']);
+      assert.equal(await acc.inputValue(), 'anna', 'starts on the active account');
+      if (pick) await acc.selectOption(pick);
+      await page.locator('.modal input').first().fill(`t2 ${pick || 'left alone'}`);
+      await page.locator('.modal .btn.primary').last().click();
+      for (let i = 0; i < 60 && !st.posts.some(p => p[0].endsWith('/sessions')); i++) await page.waitForTimeout(50);
+      const body = st.posts.find(p => p[0].endsWith('/sessions'))?.[1];
+      assert.ok(body, 'a session was requested');
+      assert.equal(body.recipe.profile, want, `picked ${pick || 'nothing'}`);
+      await page.keyboard.press('Escape').catch(() => {});
+      await page.goto(`${BASE}/#/s/${encodeURIComponent(M)}/${encodeURIComponent(S1)}`);
+      await page.locator('[data-testid="profile-switch"]').waitFor({ timeout: 15000 });
+    }
+    st.active = 'default';
+    await ctx.close();
+  });
+
   await step(engine, 'a phone: Settings > Accounts fits the width', async () => {
     const { page, ctx } = await open(browser, { width: 390, height: 844 }, '#/settings/accounts');
     await page.locator('[data-testid="pf-login-anna-claude"]').waitFor({ timeout: 15000 });

@@ -8,8 +8,9 @@
 //   LONGHALL_OFFLINE_BROWSERS=chromium node offline/formcard.mjs                  (one engine)
 //
 // Covers: dictation as a composition (Chromium: a real IME composition through CDP; WebKit: marked text that is not in
-// the value, as macOS dictation leaves it) - no placeholder under the text, "Send answer" on, the text kept when Deny
-// moves the focus; "Other answer" and the Deny reason wrap and grow; with a reason Deny is the default (Enter); the
+// the value, as macOS dictation leaves it) - no placeholder under the text, "Send answer" on; one text field per question
+// that wraps and grows, and text in it is the answer (allow, never a denial), a form with a question left open goes with
+// "(not answered)" (0.27.9); Close form closes a question card in one click (0.27.7); the
 // typed text survives a reload; the card stays until the hub confirms (an error keeps it and the text); a decision
 // Claude Code did not take shows the terminal dialog with a warning and the reason, and "Reject and send" sends Esc
 // and then the reason as a message; a long form scrolled to the bottom stays there (0.18.19).
@@ -217,7 +218,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     });
   }
 
-  await step(engine, 'a) dictation: no placeholder under the text, Send answer on, the text kept when Deny moves the focus', async () => {
+  await step(engine, 'a) dictation: no placeholder under the text, Send answer on while the dictated text is composed; one text field, no reply field, no Deny', async () => {
     const st = { perms: [request('r-dict-' + engine)], sess: session() };
     const { page, ctx } = await open(browser, st);
     await other(page).waitFor({ timeout: 15000 });
@@ -227,19 +228,17 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     assert.equal(s.ph, '', 'placeholder removed while composing');
     assert.equal(s.composing, '1');
     assert.equal(await page.getByTestId('ask-send').isEnabled(), true, 'Send answer is on while the dictated text is composed');
-    await page.getByTestId('perm-deny-open').click();
-    await page.getByTestId('deny-reason').waitFor();
-    await page.waitForTimeout(300);
-    assert.equal((await other(page).inputValue()).trim(), SAY, 'the dictated text stays in "Other answer"');
-    assert.equal(await page.getByTestId('deny-reason').evaluate(t => document.activeElement === t), true, 'the reason field has the focus');
-    assert.match(await page.getByTestId('deny-warn').innerText(), /You picked an answer/);
+    // 0.27.9: one way to answer - no second text field, no "Send reply", no Deny on a question card
+    for (const id of ['perm-deny-open', 'deny-reason', 'deny-confirm', 'deny-warn']) assert.equal(await page.getByTestId(id).count(), 0, `no ${id}`);
+    assert.equal(await card(page).locator('textarea').count(), 1, 'one text field');
     await ctx.close();
   });
 
-  await step(engine, 'b) "Other answer" and the Deny reason wrap and grow; the reason is a text area', async () => {
+  await step(engine, 'b) the answer field wraps and grows; its placeholder says Enter sends', async () => {
     const st = { perms: [request('r-grow-' + engine)], sess: session() };
     const { page, ctx } = await open(browser, st);
     await other(page).waitFor({ timeout: 15000 });
+    assert.match(await other(page).getAttribute('placeholder'), /^Or answer in your own words \(Enter sends/);
     const h0 = await other(page).evaluate(t => t.getBoundingClientRect().height);
     await other(page).fill(LONG);
     await page.waitForTimeout(200);
@@ -247,46 +246,96 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     assert.ok(o.h > h0 * 2, `Other grows (${h0} -> ${o.h})`);
     assert.ok(o.sw <= o.cw + 1, 'Other wraps (no horizontal overflow)');
     await shot(page, engine, 'other-grows');
-    await other(page).fill('');
-    await page.getByTestId('perm-deny-open').click();
-    const r = page.getByTestId('deny-reason');
-    assert.equal(await r.evaluate(t => t.tagName), 'TEXTAREA');
-    const r0 = await r.evaluate(t => t.getBoundingClientRect().height);
-    // set as dictation tools do (no input event): the 400 ms poll reports it and the field grows
-    await r.evaluate((t, v) => { t.value = v; }, LONG);
-    await page.waitForTimeout(700);
-    const r1 = await r.evaluate(t => ({ h: t.getBoundingClientRect().height, sw: t.scrollWidth, cw: t.clientWidth }));
-    assert.ok(r1.h > r0 * 2, `reason grows (${r0} -> ${r1.h})`);
-    assert.ok(r1.sw <= r1.cw + 1, 'reason wraps');
     await ctx.close();
   });
 
-  await step(engine, 'c) with a reason Deny is the default: highlighted, Enter sends it; Shift+Enter is a new line', async () => {
-    const st = { perms: [request('r-deny-' + engine)], sess: session() };
+  await step(engine, 'c) text in the answer field is the answer: Enter sends it as an answer (allow), never a denial; Shift+Enter is a new line', async () => {
+    const st = { perms: [request('r-own-' + engine)], sess: session() };
     const { page, ctx, caught } = await open(browser, st);
     await other(page).waitFor({ timeout: 15000 });
     await card(page).locator('.opt').first().click();
-    await page.getByTestId('perm-deny-open').click();
-    const r = page.getByTestId('deny-reason');
-    const confirm = page.getByTestId('deny-confirm');
-    assert.equal(await confirm.getAttribute('data-default'), null, 'empty reason: Deny is not the default');
-    assert.match(await page.getByTestId('deny-send-answer').getAttribute('class'), /primary/);
-    await r.click();
-    await page.keyboard.type('Explain first');
+    await other(page).click();
+    await page.keyboard.type('All five thousand went');
     await page.keyboard.press('Shift+Enter');
-    await page.keyboard.type('what they want.');
+    await page.keyboard.type('as a present.');
     await page.waitForTimeout(100);
-    assert.equal(await confirm.getAttribute('data-default'), '1');
-    assert.match(await confirm.getAttribute('class'), /solid/);
-    assert.doesNotMatch(await page.getByTestId('deny-send-answer').getAttribute('class'), /primary/);
     assert.equal(caught.length, 0, 'Shift+Enter sent nothing');
-    await shot(page, engine, 'deny-default');
+    await shot(page, engine, 'own-words');
     await page.keyboard.press('Enter');
     await page.waitForTimeout(400);
     assert.equal(caught.length, 1);
-    assert.equal(caught[0].body.decision, 'deny');
-    assert.match(caught[0].body.message, /^Explain first\nwhat they want\.\n\nAnswers picked in the Longhall form/);
+    assert.equal(caught[0].body.decision, 'allow', 'an answer, not a denial');
+    assert.deepEqual(caught[0].body.answers, ['All five thousand went\nas a present.'], 'the own words replace the picked option');
     assert.equal(caught[0].body.ui.via, 'enter');
+    await ctx.close();
+  });
+
+  await step(engine, 'c1) two questions, one answered: Send answer goes, the other one as "(not answered)" (said under the buttons); Enter on an option waits for both', async () => {
+    const TWO = { questions: [ASK.questions[0], { question: 'Mail the customer now?', header: 'Mail', multiSelect: false, options: [{ label: 'Yes', description: 'Now.' }, { label: 'Later', description: 'Tomorrow.' }] }] };
+    const st = { perms: [request('r-two-' + engine, 'AskUserQuestion', TWO)], sess: session() };
+    const { page, ctx, caught } = await open(browser, st);
+    await other(page).first().waitFor({ timeout: 15000 });
+    assert.equal(await page.getByTestId('ask-send').isEnabled(), false, 'nothing answered: off');
+    const opt = card(page).locator('.opt').first();
+    await opt.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    assert.equal(caught.length, 0, 'Enter on an option with question 2 open sends nothing');
+    assert.equal(await page.getByTestId('ask-send').isEnabled(), true, 'one answered: on');
+    assert.match(await page.getByTestId('ask-partial').innerText(), /Question 2 is not answered: it goes as "\(not answered\)"/);
+    await page.getByTestId('ask-send').click();
+    await page.waitForTimeout(400);
+    assert.equal(caught.length, 1);
+    assert.equal(caught[0].body.decision, 'allow');
+    assert.deepEqual(caught[0].body.answers, ['Yes, refund and cancel (Recommended)', '(not answered)']);
+    await ctx.close();
+  });
+
+  await step(engine, '0.28.0: a mail to approve in the option previews is quoted once above the options - headers, paragraphs, a list, line breaks; the options refer to it', async () => {
+    const MAIL = 'Do: jordan@example.com\nBCC: contact-group@example.com\nTemat: Re: Support Request\n\nHello Jordan,\n\nthank you for the detailed report. We found the cause and it is on our side: https://status.example.test/10240\n\n- Messenger: fixed today\n- WhatsApp: next week\n\nBest regards\nAlex\nAcme';
+    const FORM = { questions: [{ question: 'Ticket #10240: send this reply from Freshdesk?', header: 'Reply', multiSelect: false, options: [
+      { label: 'Send, keep open (Recommended)', description: 'The reply goes out with BCC.', preview: MAIL }, { label: 'Send and resolve', description: 'The ticket is resolved.', preview: MAIL }, { label: 'Not yet', description: 'Nothing goes out.' }] }] };
+    const st = { perms: [request('r-mail-' + engine, 'AskUserQuestion', FORM)], sess: session() };
+    const { page, ctx, caught } = await open(browser, st);
+    const q = card(page).getByTestId('msg-quote');
+    await q.waitFor({ timeout: 15000 });
+    assert.equal(await q.count(), 1, 'quoted once');
+    assert.equal(await card(page).locator('.opts [data-testid="msg-quote"]').count(), 0, 'above the options, not inside one');
+    assert.deepEqual(await q.locator('dt').allInnerTexts(), ['Do', 'BCC', 'Temat']);
+    assert.deepEqual(await q.locator('dd').allInnerTexts(), ['jordan@example.com', 'contact-group@example.com', 'Re: Support Request']);
+    assert.equal(await q.locator('.msg-body p').count(), 3, 'paragraphs');
+    assert.deepEqual(await q.locator('.msg-body li').allInnerTexts(), ['Messenger: fixed today', 'WhatsApp: next week']);
+    // WebKit's innerText folds pre-line breaks into spaces: the source text and the rendered height tell instead
+    const sig = await q.locator('.msg-body p').last().evaluate(e => ({ ws: getComputedStyle(e).whiteSpace, text: e.textContent, lines: Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight)) }));
+    assert.deepEqual(sig, { ws: 'pre-line', text: 'Best regards\nAlex\nAcme', lines: 3 }, 'the signature keeps its three lines, no gaps');
+    assert.equal(await card(page).getByTestId('opt-preview-quoted').count(), 2);
+    // a link in the quoted mail opens a new tab without window.opener and picks nothing
+    const link = q.locator('a[href="https://status.example.test/10240"]');
+    assert.deepEqual(await link.evaluate(a => ({ t: a.target, r: a.rel, inButton: !!a.closest('button') })), { t: '_blank', r: 'noreferrer noopener', inButton: false });
+    await ctx.route('https://status.example.test/**', r => r.fulfill({ status: 200, body: 'ok' }));
+    const [tab] = await Promise.all([ctx.waitForEvent('page'), link.click()]);
+    await tab.close();
+    assert.equal(await card(page).locator('.opt.sel').count(), 0, 'the link picked nothing');
+    assert.deepEqual(caught, [], 'the link sent nothing');
+    assert.equal(await card(page).getByTestId('opt-preview').count(), 0, 'no raw monospace copy');
+    assert.equal(await q.evaluate(e => getComputedStyle(e).fontFamily.includes('mono')), false);
+    await shot(page, engine, 'mail-quote');
+    await card(page).locator('.opt').nth(1).click();
+    await page.getByTestId('ask-send').click();
+    await page.waitForTimeout(400);
+    assert.deepEqual(caught[0]?.body.answers, ['Send and resolve']);
+    await ctx.close();
+  });
+
+  await step(engine, 'c2) Close form closes a question card in one click; Claude is told to wait for the next message', async () => {
+    const st = { perms: [request('r-close-' + engine)], sess: session() };
+    const { page, ctx, caught } = await open(browser, st);
+    await other(page).waitFor({ timeout: 15000 });
+    await page.getByTestId('ask-close').click();
+    await page.waitForTimeout(400);
+    assert.equal(caught.length, 1, 'one click sent it');
+    assert.equal(caught[0].body.decision, 'deny');
+    assert.match(caught[0].body.message, /^The user closed this form in the Longhall panel without answering\. Do not ask it again now: wait for their next message\.$/);
     await ctx.close();
   });
 
@@ -296,21 +345,18 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     const { page, ctx, caught, confirm } = await open(browser, st);
     await other(page).waitFor({ timeout: 15000 });
     await other(page).fill(SAY);
-    await page.getByTestId('perm-deny-open').click();
-    await page.getByTestId('deny-reason').fill('Not yet');
     await page.waitForTimeout(150);
     await page.reload();
     await other(page).waitFor({ timeout: 15000 });
     assert.equal(await other(page).inputValue(), SAY, 'Other answer restored after the reload');
-    assert.equal(await page.getByTestId('deny-reason').inputValue(), 'Not yet', 'reason restored, Deny row open');
-    await page.getByTestId('deny-confirm').click();
+    await page.getByTestId('ask-send').click();
     await page.waitForTimeout(500);
     assert.equal(caught.length, 1);
     assert.equal(await card(page).count(), 1, 'the hub refused: the card stays');
     assert.equal(await other(page).inputValue(), SAY);
     assert.match(await page.locator('.toast, [data-testid=toast]').first().innerText(), /Error|answer/i);
     st.respondFails = false;
-    await page.getByTestId('deny-confirm').click();
+    await page.getByTestId('ask-send').click();
     await page.waitForTimeout(400);
     assert.equal(caught.length, 2);
     assert.equal(await card(page).count(), 1, 'answered, but the hub has not dropped it yet: still shown');

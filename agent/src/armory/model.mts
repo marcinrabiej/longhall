@@ -5,6 +5,7 @@ import { assemble, LayerRange, layerPaths, blankLayer } from './layers.mjs';
 import { fragmentItems, combineItems, DesiredItem } from './settings.mjs';
 import { sha256, validName, frontmatter, stableStringify, serializeJson } from './util.mjs';
 import { TOOL_META, TOOL_IDS, appliesTo } from './toolmeta.mjs';
+import { agentErrors, renderAgent, agentFileName, projectAgentDir, AGENT_FILE, AGENT_META_FILE, type ProjectAgentDir } from './agentfmt.mjs';
 import { validateCanon, translate, placeholders } from './mcpcanon.mjs';
 import { validGlob } from './teams.mjs';
 import { roleSettingsErrors, roleFileErrors, parseRoleSkillRef, PRIVATE_SECTION, ROLE_LIBRARY_FILE, RoleLibrary } from '../roles.mjs';
@@ -58,6 +59,11 @@ export interface LoadedArmory {
   nodes: Record<string, NodeMapping>;
   guards: Record<string, GuardDef>;
   roles: Record<string, TreeFile[]>;
+  /**
+   * 0.27.0: agents/<name>/ (custom subagents): `files` = AGENT.md alone (longhall.json is armory-side metadata), `hash`
+   * = filesHash(files) (the library hash), `errors` = why it cannot be delivered (agentErrors; [] = deliverable).
+   */
+  agents: Record<string, { files: TreeFile[]; hash: string; description: string | null; meta?: any; metaError?: string; errors: string[] }>;
   members: Member[];
   learned: any[];
   errors: string[];
@@ -65,7 +71,7 @@ export interface LoadedArmory {
   bindingsFile?: { data: any; text: string; error?: string } | null;
 }
 
-export const ARMORY_DIRS = ['rules', 'skills', 'roles', 'policies', 'settings', 'mcp', 'nodes'];
+export const ARMORY_DIRS = ['rules', 'skills', 'roles', 'agents', 'policies', 'settings', 'mcp', 'nodes'];
 /** Routine prompt files (0.15.0): `routines/<name>.md`. */
 export const ROUTINES_DIR = 'routines';
 /** Codex's own skills in ~/.codex/skills: never written, adopted or removed by Longhall. */
@@ -115,11 +121,14 @@ export function parseArmory(ref: ArmoryRef, tree: ArmoryTree): LoadedArmory {
   const guards: Record<string, GuardDef> = {};
   const roles: Record<string, TreeFile[]> = {};
   const skillFiles: Record<string, TreeFile[]> = {};
+  const agentFiles: Record<string, TreeFile[]> = {};
   const mcpFiles: Record<string, { server?: string; meta?: string }> = {};
   for (const f of tree.files) {
     const s = f.path.split('/');
     if (s[0] === 'rules' && f.path.endsWith('.md')) layers[f.path] = text(f) || '';
     else if (s[0] === 'skills' && s.length >= 3 && validName(s[1])) (skillFiles[s[1]] ||= []).push({ ...f, path: s.slice(2).join('/') });
+    else if (s[0] === 'agents' && s.length >= 3 && validName(s[1])) (agentFiles[s[1]] ||= []).push({ ...f, path: s.slice(2).join('/') });
+    else if (s[0] === 'agents' && s.length === 2) errors.push(`${f.path}: an agent is a folder agents/<name>/ with ${AGENT_FILE}`);
     else if (s[0] === 'settings' && s.length === 2 && f.path.endsWith('.json')) {
       const n = s[1].slice(0, -5);
       try { fragments[n] = { data: JSON.parse(text(f) || '') }; } catch (e: any) { fragments[n] = { data: null, error: `invalid JSON: ${e.message}` }; }
@@ -159,6 +168,17 @@ export function parseArmory(ref: ArmoryRef, tree: ArmoryTree): LoadedArmory {
     if (mf) { try { meta = JSON.parse(text(mf) || '{}'); } catch (e: any) { metaError = `skills/${n}/${META_FILE}: invalid JSON (${e.message})`; errors.push(metaError); } }
     skills[n] = { files: fs, hash: filesHash(fs), description: frontmatter(text(md) || '').description || null, ...(mf ? { meta, ...(metaError ? { metaError } : {}) } : {}) };
   }
+  const agents: LoadedArmory['agents'] = {};
+  for (const [n, all] of Object.entries(agentFiles)) {
+    const mf = all.find(f => f.path === AGENT_META_FILE);
+    let meta: any, metaError: string | undefined;
+    if (mf) { try { meta = JSON.parse(text(mf) || '{}'); } catch (e: any) { metaError = `agents/${n}/${AGENT_META_FILE}: invalid JSON (${e.message})`; } }
+    const fs = all.filter(f => f.path !== AGENT_META_FILE);
+    const errs = agentErrors(n, all.map(f => ({ path: f.path, content: text(f) || '' })), meta);
+    if (metaError) errs.unshift(metaError);
+    const md = fs.find(f => f.path === AGENT_FILE);
+    agents[n] = { files: fs, hash: filesHash(fs), description: md ? frontmatter(text(md) || '').description || null : null, ...(mf ? { meta, ...(metaError ? { metaError } : {}) } : {}), errors: errs };
+  }
   for (const [g, def] of Object.entries(guards)) if (!files.has(`policies/guards/${def.script}`)) { errors.push(`policies/guards/${g}.json: script ${def.script} is missing`); delete guards[g]; }
   const members = (json('members.json', { members: [] })?.members || []).filter((m: any) => m && m.id && m.name);
   const learned = json('policies/learned-approvals.json', { approvals: [] })?.approvals || [];
@@ -166,7 +186,7 @@ export function parseArmory(ref: ArmoryRef, tree: ArmoryTree): LoadedArmory {
   let bindingsFile: LoadedArmory['bindingsFile'] = null;
   const bt = text(files.get(BINDINGS_FILE));
   if (bt !== null) { try { bindingsFile = { data: JSON.parse(bt), text: bt }; } catch (e: any) { bindingsFile = { data: null, text: bt, error: `invalid JSON (${e.message})` }; } }
-  return { ref, name, kind, manifest, files, layers, skills, mcp, fragments, nodes, guards, roles, members, learned, errors, bindingsFile };
+  return { ref, name, kind, manifest, files, layers, skills, mcp, fragments, nodes, guards, roles, agents, members, learned, errors, bindingsFile };
 }
 
 /** Errors of an armory role (files it may hold, longhall.json settings); [] = deliverable. */
@@ -301,7 +321,14 @@ export interface DesiredFile { content: string; hash: string; layers: LayerRange
 /** One canon MCP server translated for one tool; placeholders (${secret:...}, ${env:...}, ~/) are resolved on the node. */
 export interface DesiredMcp { name: string; armory: string; native: any; hash: string; secrets: string[]; env: string[] }
 /** What one tool gets on the node (0.12.0): rules file, skills, MCP servers. */
-export interface DesiredTool { rules: DesiredFile | null; skills: DesiredSkill[]; mcp: DesiredMcp[] }
+/**
+ * 0.27.0: one armory agent rendered for one tool (agentfmt.renderAgent): `file` in the tool's agents folder (claude
+ * ~/.claude/agents, codex ~/.codex/agents, antigravity Longhall's plugin agents/), `hash` = the library hash of the
+ * agent (AGENT.md), `contentHash` = sha256 of `content` (what the agent writes and compares for drift).
+ */
+export interface DesiredAgent { name: string; armory: string; hash: string; file: string; content: string; contentHash: string }
+/** What one tool gets on the node (0.12.0): rules file, skills, MCP servers; 0.27.0 agents (absent from older hubs). */
+export interface DesiredTool { rules: DesiredFile | null; skills: DesiredSkill[]; mcp: DesiredMcp[]; agents?: DesiredAgent[] }
 /** 0.24.0 (slice B3): one library skill a project checkout gets (mode link); `armory` = `section`. */
 export interface DesiredLibrarySkill extends DesiredSkill { section: string; tools: string[] }
 /** The two skill folders of a checkout: .claude/skills (Claude Code: a link) and .agents/skills (Codex, Antigravity: a copy). */
@@ -313,7 +340,16 @@ export interface DesiredLibraryHeld { name: string; section: string; dir: Projec
  * (~/... on that machine); null = the checkout is not known now (no checkout, unknown project): the agent leaves what
  * it owns there as it is.
  */
-export interface DesiredLibraryProject { project: string; path: string | null; tools: string[]; skills: DesiredLibrarySkill[]; held: DesiredLibraryHeld[] }
+export interface DesiredLibraryProject {
+  project: string; path: string | null; tools: string[]; skills: DesiredLibrarySkill[]; held: DesiredLibraryHeld[];
+  /** 0.27.0: library agents for this checkout, one entry per tool (a real file in that tool's project agents folder) */
+  agents?: DesiredLibraryAgent[];
+  /** 0.27.0: agent places the hub decided not to deliver (loaded once, name clash, kept in the repository) */
+  heldAgents?: DesiredLibraryHeldAgent[];
+}
+/** 0.27.0: one library agent for one tool in a checkout: `dir`/`file` relative to the checkout (and each worktree). */
+export interface DesiredLibraryAgent { name: string; section: string; hash: string; tool: string; dir: ProjectAgentDir; file: string; content: string; contentHash: string }
+export interface DesiredLibraryHeldAgent { name: string; section: string; tool: string; dir: ProjectAgentDir; state: 'skipped' | 'conflict'; reason: string }
 /** The registry's view of one project on the node (ProjectsService cell): `path` only with state ok. */
 export interface ProjectCheckout { path: string | null; state: string }
 
@@ -442,12 +478,15 @@ export function toolOn(m: NodeMapping, tool: string, what: 'layers' | 'skills' |
 export type BindingTarget = { type: 'all' } | { type: 'directories'; globs: string[] } | { type: 'project'; project: string; mode: 'link' | 'repo' };
 export interface Binding {
   id: string;
-  item: { section: string; kind: 'skill' | 'role'; name: string };
+  item: { section: string; kind: BindingKind; name: string };
   target: BindingTarget;
   machines: string[];
   tools: string[];
 }
 export interface BindingsFile { version: 1; bindings: Binding[] }
+/** 0.27.0: agent (custom subagent, agents/<name>/AGENT.md) next to skill and role. */
+export type BindingKind = 'skill' | 'role' | 'agent';
+export const BINDING_KINDS: BindingKind[] = ['skill', 'role', 'agent'];
 export const BINDING_TARGETS = ['all', 'directories', 'project'];
 export const PROJECT_MODES = ['link', 'repo'];
 export const BINDING_ID = /^b_[0-9a-f]{8}$/;
@@ -492,6 +531,10 @@ export const LIBRARY_PROJECTS_FEATURE = 'library-projects';
 export const LOADED_ONCE_NOTE = 'Already delivered through All projects on that machine, so the project gets no second copy.';
 export const GLOBAL_CLASH_REASON = 'a different skill with this name is delivered through All projects on that machine';
 export const NAME_CLASH_REASON = 'two bindings put different skills with this name into the project';
+/** 0.27.0: the same reasons for agents. */
+export const AGENT_LOADED_ONCE_NOTE = 'Already delivered through All projects on that machine, so the project gets no second copy.';
+export const AGENT_GLOBAL_CLASH_REASON = 'a different agent with this name is delivered through All projects on that machine';
+export const AGENT_NAME_CLASH_REASON = 'two bindings put different agents with this name into the project';
 export const PROJECT_DIR_CLAUDE: ProjectSkillDir = '.claude/skills';
 export const PROJECT_DIR_AGENTS: ProjectSkillDir = '.agents/skills';
 const AGENT_TOOLS = ['codex', 'antigravity'];
@@ -516,12 +559,32 @@ export function libraryProjectsFor(node: string, armories: LoadedArmory[], bindi
   }
   const out = new Map<string, DesiredLibraryProject>();
   const want = new Map<string, Map<string, { section: string; skill: LoadedArmory['skills'][string]; tools: Set<string>; clash: boolean }>>();
-  const entry = (pid: string, path: string | null) => { let e = out.get(pid); if (!e) { e = { project: pid, path, tools: [], skills: [], held: [] }; out.set(pid, e); } return e; };
+  // 0.27.0: agents, per project and name
+  const wantAgents = new Map<string, Map<string, { section: string; agent: LoadedArmory['agents'][string]; tools: Set<string>; clash: boolean }>>();
+  const entry = (pid: string, path: string | null) => { let e = out.get(pid); if (!e) { e = { project: pid, path, tools: [], skills: [], held: [], agents: [], heldAgents: [] }; out.set(pid, e); } return e; };
   for (const b of bindings) {
     if (b?.target?.type !== 'project' || !Array.isArray(b.machines) || !b.machines.includes(node)) continue;
     const t = b.target;
     if (t.mode !== 'link') continue; // repo: PROJECT_TARGET_NOTE (computeDesired)
-    if (b.item?.kind !== 'skill') { notes.push(`${bindingLabel(b)}: ${PROJECT_ROLE_NOTE}`); continue; }
+    if (b.item?.kind === 'role') { notes.push(`${bindingLabel(b)}: ${PROJECT_ROLE_NOTE}`); continue; }
+    if (b.item?.kind === 'agent') {
+      const cell = projects[t.project];
+      if (!cell) { notes.push(`${bindingLabel(b)}: unknown project ${t.project} (not in the projects registry) - nothing is delivered`); entry(t.project, null); continue; }
+      if (cell.state !== 'ok' || !cell.path) { notes.push(`${bindingLabel(b)}: project ${t.project} has no checkout on ${node} (${cell.state}) - nothing is delivered there`); entry(t.project, null); continue; }
+      const a = by.get(b.item.section);
+      const ag = a?.agents?.[b.item.name];
+      if (!a || !ag) { notes.push(`${bindingLabel(b)}: section ${b.item.section} has no agent "${b.item.name}"`); continue; }
+      entry(t.project, cell.path);
+      if (ag.errors.length) { notes.push(`${bindingLabel(b)}: the agent has errors - not delivered (${ag.errors.join('; ')})`); continue; }
+      const names = wantAgents.get(t.project) || wantAgents.set(t.project, new Map()).get(t.project)!;
+      const cur = names.get(b.item.name);
+      const bt = (b.tools || []).filter(x => { if (appliesTo(ag.meta, x)) return true; notes.push(`${bindingLabel(b)}: agents/${b.item.name}/longhall.json excludes ${x} - not delivered to it`); return false; });
+      if (!cur) names.set(b.item.name, { section: a.name, agent: ag, tools: new Set(bt), clash: false });
+      else if (cur.agent.hash !== ag.hash) cur.clash = true;
+      else for (const x of bt) cur.tools.add(x);
+      continue;
+    }
+    if (b.item?.kind !== 'skill') continue;
     const cell = projects[t.project];
     if (!cell) { notes.push(`${bindingLabel(b)}: unknown project ${t.project} (not in the projects registry) - nothing is delivered`); entry(t.project, null); continue; }
     if (cell.state !== 'ok' || !cell.path) { notes.push(`${bindingLabel(b)}: project ${t.project} has no checkout on ${node} (${cell.state}) - nothing is delivered there`); entry(t.project, null); continue; }
@@ -585,6 +648,45 @@ export function libraryProjectsFor(node: string, armories: LoadedArmory[], bindi
     }
     e.tools = TOOL_IDS.filter(x => e.skills.some(s => s.tools.includes(x)));
   }
+  // 0.27.0: agents a repo binding keeps in the project's repository on this node (never written by a deploy)
+  const repoKeptAgents = new Map<string, Map<string, { section: string; hash: string }>>();
+  for (const b of bindings) {
+    if (b?.target?.type !== 'project' || (b.target as any).mode !== 'repo' || b.item?.kind !== 'agent' || !Array.isArray(b.machines) || !b.machines.includes(node)) continue;
+    const ag = by.get(b.item.section)?.agents?.[b.item.name];
+    if (!ag) continue;
+    const pid = (b.target as any).project as string;
+    (repoKeptAgents.get(pid) || repoKeptAgents.set(pid, new Map()).get(pid)!).set(b.item.name, { section: b.item.section, hash: ag.hash });
+  }
+  for (const [pid, names] of wantAgents) {
+    const e = out.get(pid)!;
+    if (e.path === null) continue;
+    for (const [name, w] of [...names].sort(([x], [y]) => x.localeCompare(y))) {
+      const ts = TOOL_IDS.filter(x => w.tools.has(x));
+      const held = (tool: string, state: 'skipped' | 'conflict', reason: string) => e.heldAgents!.push({ name, section: w.section, tool, dir: projectAgentDir(tool as any), state, reason });
+      const rk = repoKeptAgents.get(pid)?.get(name);
+      if (rk) {
+        const same = rk.hash === w.agent.hash;
+        for (const t of ts) held(t, same ? 'skipped' : 'conflict', same ? REPO_KEPT_REASON : REPO_CLASH_REASON);
+        notes.push(`project ${pid}: agent ${name}: ${same ? REPO_KEPT_REASON : REPO_CLASH_REASON} - nothing is written for it`);
+        continue;
+      }
+      if (w.clash) {
+        for (const t of ts) held(t, 'conflict', AGENT_NAME_CLASH_REASON);
+        notes.push(`project ${pid}: agent ${name}: ${AGENT_NAME_CLASH_REASON} - nothing is written for it`);
+        continue;
+      }
+      const md = text(w.agent.files.find(f => f.path === AGENT_FILE)) || '';
+      for (const t of ts) {
+        const r = renderAgent(t, name, md, w.agent.meta, `${w.section}/${name}`);
+        if ('error' in r) { notes.push(`project ${pid}: agent ${name} is not delivered to ${t}: ${r.error}`); continue; }
+        const g = tools[t]?.agents?.find(x => x.name === name);
+        if (g && g.contentHash === r.contentHash) { held(t, 'skipped', AGENT_LOADED_ONCE_NOTE); notes.push(`project ${pid}: agent ${name} (${t}): ${AGENT_LOADED_ONCE_NOTE}`); continue; }
+        if (g) { held(t, 'conflict', AGENT_GLOBAL_CLASH_REASON); notes.push(`project ${pid}: agent ${name} (${t}): ${AGENT_GLOBAL_CLASH_REASON} - the project place is skipped`); continue; }
+        e.agents!.push({ name, section: w.section, hash: w.agent.hash, tool: t, dir: projectAgentDir(t), file: r.file, content: r.content, contentHash: r.contentHash });
+      }
+    }
+  }
+  for (const e of out.values()) e.tools = TOOL_IDS.filter(x => e.skills.some(s => s.tools.includes(x)) || (e.agents || []).some(a => a.tool === x));
   return [...out.values()].sort((x, y) => x.project.localeCompare(y.project));
 }
 
@@ -609,13 +711,13 @@ export function bindingsErrors(data: any, armories: LoadedArmory[], machines: st
     const it = b.item;
     if (!it || typeof it !== 'object') out.push(`${at}: "item" must be {"section", "kind", "name"}`);
     else {
-      if (it.kind !== 'skill' && it.kind !== 'role') out.push(`${at}: item.kind must be "skill" or "role"`);
+      if (!BINDING_KINDS.includes(it.kind)) out.push(`${at}: item.kind must be "skill", "role" or "agent"`);
       const a = typeof it.section === 'string' ? by.get(it.section) : undefined;
       if (!a) {
         const le = loadErrors.find(x => x.name === it.section);
         out.push(`${at}: unknown section ${JSON.stringify(it.section ?? null)}${le ? ` (the armory could not be loaded: ${le.error})` : ` (armories: ${[...by.keys()].join(', ') || 'none'})`}`);
-      } else if (it.kind === 'skill' || it.kind === 'role') {
-        const have = it.kind === 'skill' ? a.skills : a.roles;
+      } else if (BINDING_KINDS.includes(it.kind)) {
+        const have: Record<string, unknown> = it.kind === 'skill' ? a.skills : it.kind === 'role' ? a.roles : (a.agents || {});
         if (typeof it.name !== 'string' || !have[it.name]) out.push(`${at}: section ${a.name} has no ${it.kind} ${JSON.stringify(it.name ?? null)}`);
       }
     }
@@ -660,7 +762,8 @@ export function computeDesired(node: string, armories: LoadedArmory[], opts: Des
   const toolLayers: Record<string, { armory: string; path: string; content: string }[]> = {};
   const toolSkills: Record<string, DesiredSkill[]> = {};
   const toolMcp: Record<string, DesiredMcp[]> = {};
-  for (const t of TOOL_META) { toolLayers[t.id] = []; toolSkills[t.id] = []; toolMcp[t.id] = []; }
+  const toolAgents: Record<string, DesiredAgent[]> = {};
+  for (const t of TOOL_META) { toolLayers[t.id] = []; toolSkills[t.id] = []; toolMcp[t.id] = []; toolAgents[t.id] = []; }
   const itemLists: DesiredItem[][] = [];
   const projects: DesiredProject[] = [];
   const dirs: DesiredDir[] = [];
@@ -668,7 +771,7 @@ export function computeDesired(node: string, armories: LoadedArmory[], opts: Des
   const personal = armories.filter(a => a.kind === 'personal');
   // 0.23.0: bindings with target "all" for this node (null = node mappings decide)
   const bound = opts.bindings ? opts.bindings.filter(b => b?.target?.type === 'all' && Array.isArray(b.machines) && b.machines.includes(node)) : null;
-  const boundNames = (a: LoadedArmory, kind: 'skill' | 'role') => new Set((bound || []).filter(b => b.item?.section === a.name && b.item?.kind === kind).map(b => b.item.name));
+  const boundNames = (a: LoadedArmory, kind: BindingKind) => new Set((bound || []).filter(b => b.item?.section === a.name && b.item?.kind === kind).map(b => b.item.name));
   if (opts.bindings) for (const b of opts.bindings) {
     if (b?.target?.type === 'project' && (b.target as any).mode !== 'link' && Array.isArray(b.machines) && b.machines.includes(node)) notes.push(`bindings.json: ${b.id} (${b.item?.kind} ${b.item?.section}/${b.item?.name} -> project ${(b.target as any).project}): ${PROJECT_TARGET_NOTE}`);
   }
@@ -771,7 +874,8 @@ export function computeDesired(node: string, armories: LoadedArmory[], opts: Des
   if (bound) {
     for (const a of [...teams, ...personal]) {
       const names = boundNames(a, 'skill');
-      if (!names.size && !boundNames(a, 'role').size) continue;
+      const agentNames = boundNames(a, 'agent');
+      if (!names.size && !boundNames(a, 'role').size && !agentNames.size) continue;
       if (!used.includes(a.name)) { used.push(a.name); errors.push(...a.errors.map(e => `${a.name}: ${e}`)); }
       for (const n of [...names].sort()) {
         const s = a.skills[n];
@@ -782,6 +886,20 @@ export function computeDesired(node: string, armories: LoadedArmory[], opts: Des
           if (!appliesTo(s.meta, t.id)) { notes.push(`${a.name}: bindings.json binds "${n}" to ${t.label}, which skills/${n}/longhall.json excludes - not delivered to ${t.skillsDir}`); continue; }
           if (t.builtinSkills.includes(n)) { notes.push(`${a.name}: "${n}" is a built-in skill name of ${t.label} - not distributed to ${t.skillsDir}`); continue; }
           toolSkills[t.id].push({ name: n, armory: a.name, hash: s.hash, files: s.files });
+        }
+      }
+      // 0.27.0: agents, rendered for each bound tool
+      for (const n of [...agentNames].sort()) {
+        const ag = (a.agents || {})[n];
+        if (!ag) { notes.push(`bindings.json: section ${a.name} has no agent "${n}"`); continue; }
+        if (ag.errors.length) { errors.push(...ag.errors.map(e => `${a.name}: ${e} - the agent is not delivered`)); continue; }
+        const tools = new Set(bound.filter(b => b.item.section === a.name && b.item.kind === 'agent' && b.item.name === n).flatMap(b => b.tools || []));
+        for (const t of TOOL_META) {
+          if (!tools.has(t.id)) continue;
+          if (!appliesTo(ag.meta, t.id)) { notes.push(`${a.name}: bindings.json binds agent "${n}" to ${t.label}, which agents/${n}/longhall.json excludes - not delivered`); continue; }
+          const r = renderAgent(t.id, n, text(ag.files.find(f => f.path === AGENT_FILE)) || '', ag.meta, `${a.name}/${n}`);
+          if ('error' in r) { notes.push(`${a.name}: agent "${n}" is not delivered to ${t.label}: ${r.error}`); continue; }
+          toolAgents[t.id].push({ name: n, armory: a.name, hash: ag.hash, file: r.file, content: r.content, contentHash: r.contentHash });
         }
       }
       if (!rolesDone.has(a.name)) boundRoles(a);
@@ -833,7 +951,8 @@ export function computeDesired(node: string, armories: LoadedArmory[], opts: Des
     for (const e of asm?.errors || []) if (!notes.includes(`layers: ${e}`)) notes.push(`layers: ${e}`);
     // a skill listed by two armories: the later one wins
     const skills = [...new Map(toolSkills[t.id].map(s => [s.name, s])).values()];
-    tools[t.id] = { rules: asm ? { content: asm.text, hash: asm.hash, layers: asm.layers } : null, skills, mcp: toolMcp[t.id] };
+    const agents = [...new Map(toolAgents[t.id].map(x => [x.name, x])).values()];
+    tools[t.id] = { rules: asm ? { content: asm.text, hash: asm.hash, layers: asm.layers } : null, skills, mcp: toolMcp[t.id], ...(opts.bindings ? { agents } : {}) };
   }
   // 0.24.0: library skills in project checkouts (only with bindings.json and the registry's view of this node)
   const libraryProjects = opts.bindings && opts.projects ? libraryProjectsFor(node, armories, opts.bindings, tools, opts.projects, notes, { codexReadsClaude: opts.codexReadsClaude === true }) : undefined;

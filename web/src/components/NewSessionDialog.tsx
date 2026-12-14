@@ -59,7 +59,8 @@ export function NewSessionDialog({ machine: m0, dir: d0, onClose }: { machine?: 
   const [worktree, setWorktree] = useState<'' | 'yes' | 'no'>('');
   // ---------- tool (0.11.0): Claude Code, Codex or (0.14.0) Antigravity ----------
   const [tool, setTool] = useState<SessionTool>(prefs.tool || 'claude');
-  // 0.24.0: the account profile (default: the machine's active one; the hub puts it when the field stays on "active")
+  // 0.24.0: the account profile (default: the machine's active one; the hub puts it when the field is left alone).
+  // 0.27.8: any account can be picked, the active one too - then it is sent by name
   const pr = useProfiles();
   const pfList = pr.byMachine[machine] || [];
   const pfActive = pr.active[machine] || 'default';
@@ -167,7 +168,7 @@ export function NewSessionDialog({ machine: m0, dir: d0, onClose }: { machine?: 
       const body: any = { recipe: withAccount(recipe), trust };
       if (prompt.trim()) body.prompt = prompt.trim();
       const res: any = await api(`/api/machines/${encodeURIComponent(machine)}/sessions`, { body });
-      if (!res.started) { setScreen(res.screen || null); setErr(res.needsTrust ? 'agy is asking whether to trust the directory - tick the trust confirmation or answer in the terminal.' : 'Session created, but agy did not show its input line within 30 s.'); }
+      if (!res.started) { setScreen(res.screen || null); setErr(res.needsTrust ? 'agy is asking whether to trust the directory - tick the trust confirmation or answer in the terminal.' : res.reason || 'Session created, but agy did not show its input line within 30 s.'); }
       toast(res.started
         ? `Started Antigravity session ${res.tmux?.session || ''}${res.promptSent ? ' and sent the first message' : ''}`
         : 'Antigravity session created, but not ready - check the terminal.', res.started ? 'ok' : 'error');
@@ -243,9 +244,10 @@ export function NewSessionDialog({ machine: m0, dir: d0, onClose }: { machine?: 
         {!aav.ok && tool === 'antigravity' && <span className="hint" data-testid="ns-agy-unavailable">Antigravity is not available on {machine || 'this machine'}: {aav.reason}.</span>}
       </label>
       {pfList.length > 1 && <label className="field"><span>Account</span>
-        <select className="input" value={account} onChange={e => setAccount(e.target.value)} data-testid="ns-account">
-          <option value="">{pfList.find(p => p.id === pfActive)?.name || pfActive} (active)</option>
-          {pfList.filter(p => p.id !== pfActive).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+        {/* 0.27.8: every account by its own value, the active one too (before it was "" and could not be named) */}
+        <select className="input" value={account || pfActive} onChange={e => setAccount(e.target.value)} data-testid="ns-account">
+          {[...pfList.filter(p => p.id === pfActive), ...pfList.filter(p => p.id !== pfActive)].map(p => <option key={p.id} value={p.id}>{p.name}{p.id === pfActive ? ' (active)' : ''}</option>)}
+          {!pfList.some(p => p.id === pfActive) && <option value={pfActive}>{pfActive} (active)</option>}
         </select>
       </label>}
       </div>

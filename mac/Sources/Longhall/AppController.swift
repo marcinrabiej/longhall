@@ -28,6 +28,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var probing = false
     private var timer: Timer?
     private var slowTimer: Timer?
+    /// 0.26.25: failed panel looks in a row (PanelDebounce)
+    private var panelMisses = 0
     private var networkUp = true
     private var agentActionBusy = false
 
@@ -194,8 +196,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let tunnel = TunnelState.load(paths.tunnelState)
         let tunnelRunning = services.isRunning(.tunnel)
         let agentRunning = services.isRunning(.agent)
-        PanelProber.probe(port: settings.panelPort) { [weak self] panel in
+        PanelProber.probe(port: settings.panelPort) { [weak self] raw in
             guard let self else { return }
+            // 0.26.25: one failed look while the tunnel is up keeps the last good answer
+            let (panel, misses) = PanelDebounce.effective(raw, previous: self.lastObservation?.panel, misses: self.panelMisses, tunnelState: tunnel?.state)
+            if misses == 1 && raw != panel { self.log("panel: one look failed (\(raw)) - waiting for the next before calling it down") }
+            self.panelMisses = misses
             AgentProber.probe(socket: self.paths.agentSocket.path) { agent in
                 self.probing = false
                 let o = Observation(networkUp: self.network.current?.satisfied ?? self.networkUp, tunnel: tunnel,

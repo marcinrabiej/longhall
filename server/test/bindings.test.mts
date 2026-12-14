@@ -47,7 +47,8 @@ const all = () => [personal(), acme(), corp()];
 const byName = (xs: any[]) => [...xs].sort((x, y) => x.name.localeCompare(y.name));
 const without = (d: any) => ({
   ...d, notes: [], skills: byName(d.skills), codexSkills: byName(d.codexSkills),
-  tools: Object.fromEntries(Object.entries<any>(d.tools).map(([t, x]) => [t, { ...x, skills: byName(x.skills) }])),
+  // 0.27.0: agents are compared on their own (bindings give a list, maybe empty; the node mappings none)
+  tools: Object.fromEntries(Object.entries<any>(d.tools).map(([t, { agents, ...x }]) => [t, { ...x, skills: byName(x.skills) }])),
   dirs: [...d.dirs].sort((x: any, y: any) => x.rel.localeCompare(y.rel)),
 });
 const desiredOf = (armories: LoadedArmory[], bindings?: Binding[] | null) => Object.fromEntries(NODES.map(n => [n, computeDesired(n, armories, { bindings })]));
@@ -77,6 +78,8 @@ test('desired state from bindings.json equals the one from the node mappings (sk
     const b = computeDesired(n, armories, { bindings: derived });
     assert.deepEqual(without(b), without(a), `node ${n}`);
     for (const t of ['claude', 'codex', 'antigravity']) assert.deepEqual(byName(b.tools![t].skills), byName(a.tools![t].skills));
+    // 0.27.0: with bindings.json every tool has an agents list (here empty: Longhall removes only agents it owns); the mappings leave agents alone
+    for (const t of ['claude', 'codex', 'antigravity']) { assert.deepEqual(b.tools![t].agents, []); assert.equal('agents' in a.tools![t], false); }
     assert.deepEqual(b.dirs.filter(d => d.rel.startsWith('roles/')).map(d => d.rel).sort(), a.dirs.filter(d => d.rel.startsWith('roles/')).map(d => d.rel).sort());
   }
   // and it really reads the file: the node lists no longer matter, the records do
@@ -175,7 +178,9 @@ test('validation: every problem is named and nothing else', () => {
     [{ ...ok, item: { section: 'gone', kind: 'skill', name: 'x' } }, /unknown section "gone" \(the armory could not be loaded: alpha is offline\)/],
     [{ ...ok, item: { section: 'me', kind: 'skill', name: 'missing' } }, /section me has no skill "missing"/],
     [{ ...ok, item: { section: 'me', kind: 'role', name: 'all-skill' } }, /section me has no role "all-skill"/],
-    [{ ...ok, item: { section: 'me', kind: 'agent', name: 'x' } }, /item.kind must be "skill" or "role"/],
+    // 0.27.0: agents are a binding kind; an unknown one is named like a missing skill
+    [{ ...ok, item: { section: 'me', kind: 'agent', name: 'x' } }, /section me has no agent "x"/],
+    [{ ...ok, item: { section: 'me', kind: 'subagent', name: 'x' } }, /item.kind must be "skill", "role" or "agent"/],
     [{ ...ok, target: { type: 'everywhere' } }, /target.type must be one of all, directories, project/],
     [{ ...ok, target: { type: 'directories', globs: [] } }, /target.globs must be a list of directory globs/],
     [{ ...ok, target: { type: 'project', mode: 'link' } }, /target.project must be a project id/],

@@ -57,7 +57,10 @@ CONNECT_TIMEOUT="${LONGHALL_TUNNEL_CONNECT_TIMEOUT:-8}"
 # a refused login waits this long (5 failures in 10 min = a 1 h ban on the hub; 150 s keeps it at 4)
 AUTH_BACKOFF="${LONGHALL_TUNNEL_AUTH_BACKOFF:-150}"
 mkdir -p "$STATE_DIR"
-OPTS=(-o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout="$CONNECT_TIMEOUT" -o ServerAliveInterval="$ALIVE" -o ServerAliveCountMax="$ALIVE_MAX")
+# 0.26.25: compressed by default - the agent's answers and the panel's data are JSON (tens of MB in a few minutes on 7.12
+# stalled the panel's requests for seconds); LONGHALL_TUNNEL_COMPRESSION=no turns it off
+COMPRESSION="${LONGHALL_TUNNEL_COMPRESSION:-yes}"
+OPTS=(-o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout="$CONNECT_TIMEOUT" -o ServerAliveInterval="$ALIVE" -o ServerAliveCountMax="$ALIVE_MAX" -o Compression="$COMPRESSION")
 if [ -n "${LONGHALL_KEY:-}" ]; then
   KEY="$LONGHALL_KEY"; case "$KEY" in "~/"*) KEY="$HOME/${KEY#\~/}";; esac
   OPTS=(-i "$KEY" "${OPTS[@]}")

@@ -8,7 +8,7 @@ const o = { claudePath: '/home/dev/.local/bin/claude', settingsPath: '/home/dev/
 test('recipe -> start command (new session)', () => {
   const r = validateRecipe({ cwd: '/home/dev/longhall-test', name: "test 1 - Alice's", model: 'haiku', effort: 'low', permissionMode: 'default', remoteControl: false, sessionId: '11111111-2222-3333-4444-555555555555' });
   assert.equal(buildCommand(r, o),
-    "env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR /home/dev/.local/bin/claude --session-id 11111111-2222-3333-4444-555555555555 --settings /home/dev/.local/share/longhall/hooks.json --model haiku --effort low --permission-mode manual --name 'test 1 - Alice'\\''s'");
+    "env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 /home/dev/.local/bin/claude --session-id 11111111-2222-3333-4444-555555555555 --settings /home/dev/.local/share/longhall/hooks.json --model haiku --effort low --permission-mode manual --name 'test 1 - Alice'\\''s'");
 });
 
 test('recipe -> restart with --resume, role (agent mode), mode, RC, extra flags', () => {
@@ -103,7 +103,7 @@ test('routine environment (0.15.1): validation, only with the marker, env(1) ope
   assert.throws(() => validateRecipe({ cwd: '/x', name: 'a', env: { PATH: '/tmp' }, routine: marker }), /cannot be set/);
   const r = validateRecipe({ cwd: '/x', name: 'n', routine: marker, env: { EXAMPLEAPP_SCHEDULER_HOST: '0', NOTE: "it's $HOME `x`", LONGHALL_DATE: '2026-11-04' }, sessionId: 'abc', permissionMode: 'default' });
   const cmd = buildCommand(r, o);
-  assert.ok(cmd.startsWith(`env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR EXAMPLEAPP_SCHEDULER_HOST=0 'NOTE=it'\\''s $HOME \`x\`' LONGHALL_DATE=2026-11-04 /home/dev/.local/bin/claude --session-id abc`), cmd);
+  assert.ok(cmd.startsWith(`env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 EXAMPLEAPP_SCHEDULER_HOST=0 'NOTE=it'\\''s $HOME \`x\`' LONGHALL_DATE=2026-11-04 /home/dev/.local/bin/claude --session-id abc`), cmd);
   // what the shell gives env(1): the literal value, no expansion
   const out = execFileSync('/bin/sh', ['-c', cmd.replace(/ \/home\/dev\/\.local\/bin\/claude .*$/, ' /usr/bin/env')], { encoding: 'utf8', env: { HOME: '/nowhere', PATH: '/usr/bin:/bin' } });
   assert.match(out, /^NOTE=it's \$HOME `x`$/m);
@@ -143,9 +143,9 @@ test('0.24.0: an account profile starts Claude with its own config dir; the defa
   const o = { claudePath: '/c', hooksPath: '/h.json' } as any;
   const base = { cwd: '/w', name: 'n', sessionId: 's' };
   const def = buildCommand(validateRecipe({ ...base }), o);
-  assert.ok(def.startsWith('env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR /c '), def);
+  assert.ok(def.startsWith('env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 /c '), def);
   const p = buildCommand(validateRecipe({ ...base, profile: 'anna' }), o);
-  assert.match(p, /^env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CONFIG_DIR=\S+\/profiles\/anna\/claude \/c /);
+  assert.match(p, /^env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 CLAUDE_CONFIG_DIR=\S+\/profiles\/anna\/claude \/c /);
   assert.equal(buildCommand(validateRecipe({ ...base, profile: 'default' }), o), def);
   assert.throws(() => validateRecipe({ ...base, profile: '../x' }), /profile/);
   assert.match(String(envError({ CLAUDE_CONFIG_DIR: '/x' }, 'env') || ''), /cannot be set/);
@@ -170,4 +170,14 @@ test('0.26.7 (security review A): control characters never reach a command typed
   assert.equal(a.name, 'agy curl evil');
   assert.throws(() => validateAgyRecipe({ tool: 'antigravity', cwd: '/x', name: 'n', addDirs: ['/y\u0015z'] }), /addDirs/);
   assert.throws(() => validateAgyRecipe({ tool: 'antigravity', cwd: '/x', name: 'n', model: 'm\r' }), /control characters|recipe.model/);
+});
+
+test('every session gets CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0, a recipe env may set it back (0.28.3)', () => {
+  const o = { claudePath: '/c', hooksPath: '/h' } as any;
+  const base = { cwd: '/tmp', name: 'x', sessionId: '11111111-2222-3333-4444-555555555555', machine: 'm' } as any;
+  assert.match(buildCommand(validateRecipe({ ...base }), o), / CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 \/c /);
+  // only a routine run has its own env (validateRecipe allows it only there); built directly here
+  const back = buildCommand({ ...validateRecipe({ ...base }), env: { CLAUDE_CODE_THINKING_DISPLAY_UPDATES: '1' } }, o);
+  assert.match(back, / CLAUDE_CODE_THINKING_DISPLAY_UPDATES=1 \/c /);
+  assert.equal(back.match(/CLAUDE_CODE_THINKING_DISPLAY_UPDATES/g)!.length, 1);
 });

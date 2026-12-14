@@ -199,6 +199,22 @@ export class InboxService {
 
   list(machine: string, sessionId: string) { return { messages: this.db.inboxList(machine, sessionId) }; }
 
+  /**
+   * 0.28.6: /clear gives the conversation a new id in the same process; messages still waiting for the old id move
+   * to the new one (before, the next delivery found the old id ended and failed them). Chains end on the last id.
+   */
+  followClear(machine: string, sessions: { sessionId: string; cleared?: { from?: string | null } | null }[]) {
+    const moves = new Map<string, string>();
+    for (const s of sessions) if (s.cleared?.from && s.cleared.from !== s.sessionId) moves.set(s.cleared.from, s.sessionId);
+    for (const from of moves.keys()) {
+      let to = moves.get(from)!;
+      for (let i = 0; i < 20 && moves.has(to); i++) to = moves.get(to)!;
+      if (to === from) continue;
+      const n = this.db.inboxRename(machine, from, to, `the session was cleared (${from.slice(0, 8)} -> ${to.slice(0, 8)}); moved`);
+      if (n) { this.log(`inbox: ${n} waiting message(s) followed /clear ${machine}/${from.slice(0, 8)} -> ${to.slice(0, 8)}`); this.changed(machine, from); this.changed(machine, to); this.kick(); }
+    }
+  }
+
   /** `own`: a phone withdraws only a message it sent itself (0.25.8). */
   cancel(id: number, actor: string, own = false) {
     const r = this.db.inboxGet(id);

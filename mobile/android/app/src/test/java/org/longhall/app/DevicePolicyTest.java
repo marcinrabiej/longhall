@@ -30,6 +30,14 @@ public class DevicePolicyTest {
         assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history?limit=400"));
         assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history?limit=1&beforeLine=1234"));
         assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history"));
+        // 0.26.23: new entries only, and a session list request the hub holds until something changes
+        assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/history?limit=400&afterLine=1234"));
+        assertTrue(DevicePolicy.allowed("GET", "/api/tree?version=0a1b2c3d4e5f-6a7b8c9d0e1f&wait=15"));
+        assertTrue(DevicePolicy.heldRead("GET", "/api/tree?version=0a1b2c3d4e5f-6a7b8c9d0e1f&wait=15"));
+        assertFalse(DevicePolicy.heldRead("GET", "/api/tree"));
+        assertFalse(DevicePolicy.heldRead("POST", "/api/tree?version=0a1b2c3d4e5f-6a7b8c9d0e1f&wait=15"));
+        for (String path : new String[]{"/api/tree?wait=15", "/api/tree?version=0a1b2c-0a1b2c&wait=20", "/api/tree?version=0a1b2c-0a1b2c&wait=0", "/api/tree?version=XYZ-0a1b2c&wait=5", "/api/tree?version=0a1b2c-0a1b2c&wait=5&x=1",
+            "/api/machines/mac/sessions/s/history?limit=10&afterLine=x", "/api/machines/mac/sessions/s/history?limit=10&afterLine=1&beforeLine=9", "/api/machines/mac/sessions/s/history?afterLine=3"}) assertFalse(path, DevicePolicy.allowed("GET", path));
         assertTrue(DevicePolicy.allowed("GET", "/api/machines/mac/sessions/f0801aea-1/dialog"));
         assertTrue(DevicePolicy.allowed("POST", "/api/machines/mac/sessions/f0801aea-1/agy-decision"));
         assertTrue(DevicePolicy.allowed("POST", "/api/seen"));

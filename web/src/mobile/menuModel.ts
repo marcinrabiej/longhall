@@ -2,7 +2,7 @@
 // everything the panel's session panel shows - its usage tiles, the account's plan limits, the whole Info section - and Close.
 import type { SessionNode } from '../types';
 import { relTime } from './present.ts';
-import { fmtTok, fmtUsd, fmtPct, homeShort } from '../format.ts';
+import { fmtTok, fmtUsd, fmtWindowShare, homeShort } from '../format.ts';
 import { codexOwner, tokTotal } from '../codex.ts';
 
 const MODE: Record<string, string> = { default: 'Ask', manual: 'Ask', acceptEdits: 'Accept edits', plan: 'Plan', bypassPermissions: 'Bypass permissions', auto: 'Auto', dontAsk: "Don't ask" };
@@ -86,9 +86,9 @@ export function usageTiles(s: SessionNode, u: any): [string, string][] | null {
     return [['Tokens total', fmtTok(a.tokens?.total)], ['Output', fmtTok(a.tokens?.output)], ['Cache read', fmtTok(a.tokens?.cacheRead)], ['USD', usd(a.cost)]];
   }
   const t = u.tokens; if (!t) return null;
-  const acct = !!u.profile;
-  const win = (w: any) => w ? (acct ? `${fmtTok(w.lu)} LU` : fmtPct(w.pctWeekLu)) : '-';
+  // 0.28.5: % of the session's own account's week (an account profile's by its own calibration), LU while it has none
   return [['Tokens total', fmtTok((t.in || 0) + (t.out || 0) + (t.cr || 0) + (t.cw5 || 0) + (t.cw1h || 0))], ['Output', fmtTok(t.out)], ['Cache read', fmtTok(t.cr)],
-    ['USD', `${fmtUsd(u.usd)}${u.usdUnknown ? '*' : ''}`], ['This session · week', win(u.week)], ['This session · 5 h', u.fiveHourPending && !u.fiveHour ? '…' : win(u.fiveHour)],
+    ['USD', `${fmtUsd(u.usd)}${u.usdUnknown ? '*' : ''}`],
+    ['This session · week', fmtWindowShare(u.week)], ['This session · 5 h', u.fiveHourPending && !u.fiveHour ? '…' : fmtWindowShare(u.fiveHour)],
     ['LU total', fmtTok(u.lu)]];
 }

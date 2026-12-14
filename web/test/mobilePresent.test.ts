@@ -272,3 +272,111 @@ test('extendLatest keeps earlier lines, closes over noise lines and starts anew 
   assert.equal(historyGap(prev, [e(40)], false), false);
   assert.equal(historyGap(prev, [e(6)], true), false);
 });
+
+test('0.26.21: a card that only echoes a question answered a moment ago stays the answer line', async () => {
+  const { ANSWER_GRACE_MS, answeredEcho, clearAnswered, forgetAnswered, noteAnswered } = await import('../src/mobile/present.ts');
+  clearAnswered();
+  const dialog = (id: string) => ({ id, baseId: id, kind: 'question', question: 'Deploy now?', text: 'Deploy now?', options: [] });
+  const waiting = sess({ id: 's1', state: 'permission', pending: 1, dialog: dialog('d1') });
+  // the request is open: the terminal dialog of the same question is not a card of its own
+  const before: any = [machine('mac', [waiting], [perm('p1', 's1', 'AskUserQuestion')])];
+  const item = waitGroups(before)[0].items[0];
+  assert.deepEqual(waitGroups(before)[0].items.map(i => i.kind), ['question']);
+  assert.equal(answeredEcho(item, NOW), null);
+  noteAnswered('mac', 's1', 'Deploy → Yes', item.session, null, NOW);
+  // the hub dropped the request and still reports the dialog: it is the answered question, not a new one
+  const after = (s: any, perms: any[] = []) => waitGroups([machine('mac', [sess({ id: 's1', state: 'permission', ...s })], perms)] as any)[0].items;
+  const echo = after({ dialog: dialog('d1') });
+  assert.deepEqual(echo.map(i => i.kind), ['dialog']);
+  assert.equal(answeredEcho(echo[0], NOW + 500), 'Deploy → Yes');
+  assert.equal(answeredEcho(echo[0], NOW + ANSWER_GRACE_MS - 1), 'Deploy → Yes');
+  // shown as a card: after the grace, when the agent says Claude Code did not take the answer, another dialog, a new request
+  assert.equal(answeredEcho(echo[0], NOW + ANSWER_GRACE_MS), null);
+  assert.equal(answeredEcho(after({ dialog: dialog('d1'), expiredRequest: { id: 'p1', by: 'unapplied' } })[0], NOW + 500), null);
+  assert.equal(answeredEcho(after({ dialog: dialog('d2') })[0], NOW + 500), null);
+  assert.equal(answeredEcho(after({ dialog: dialog('d1'), pending: 1 }, [perm('p2', 's1', 'AskUserQuestion')])[0], NOW + 500), null);
+  // another session is never affected; a refused answer brings the card back
+  assert.equal(answeredEcho(waitGroups([machine('mac', [sess({ id: 's2', state: 'permission', dialog: dialog('d1') })])] as any)[0].items[0], NOW + 500), null);
+  forgetAnswered('mac', 's1', 'Deploy → Yes');
+  assert.equal(answeredEcho(echo[0], NOW + 500), null);
+  // an answer given before the tree had the dialog matches the dialog seen after it
+  noteAnswered('mac', 's1', 'Deploy → No', sess({ id: 's1' }), null, NOW);
+  assert.equal(answeredEcho(echo[0], NOW + 500), 'Deploy → No');
+  clearAnswered();
+  // a Codex form the tree still lists after its answer; a new form is a card
+  noteAnswered('mac', 'x1', 'Scope → All', null, 'form-1', NOW);
+  const form = (ids: string[]) => waitGroups([machine('mac', [sess({ id: 'x1', tool: 'codex', state: 'waiting', openFormIds: ids })])] as any)[0].items[0];
+  assert.equal(form(['form-1']).kind, 'form');
+  assert.equal(answeredEcho(form(['form-1']), NOW + 500), 'Scope → All');
+  assert.equal(answeredEcho(form(['form-2']), NOW + 500), null);
+  // the answered form does not hide a terminal dialog
+  assert.equal(answeredEcho(waitGroups([machine('mac', [sess({ id: 'x1', state: 'waiting', dialog: dialog('d9') })])] as any)[0].items[0], NOW + 500), null);
+  clearAnswered();
+});
+
+test('0.26.21: a poll that brought nothing new keeps the list the view shows', async () => {
+  const { keepIfSame } = await import('../src/mobile/present.ts');
+  const e = (line: number, text = `t${line}`): any => ({ line, type: 'user', blocks: [{ kind: 'text', text }] });
+  const prev = [e(1), e(2), e(3)];
+  assert.equal(keepIfSame(prev, [e(1), e(2), e(3)], 2), prev);
+  const grown = [e(1), e(2), e(3), e(4)];
+  assert.equal(keepIfSame(prev, grown, 2), grown);
+  const changed = [e(1), e(2), e(3, 'edited')];
+  assert.equal(keepIfSame(prev, changed, 2), changed);
+  const shifted = [e(2), e(3), e(4)];
+  assert.equal(keepIfSame(prev, shifted, 3), shifted);
+  const first: any[] = [];
+  assert.equal(keepIfSame(first, prev, 3), prev);
+});
+
+// 0.26.23: the phone reads less and shows a window of a long conversation
+import { AFTER_PAGE, SHOW_ENTRIES, afterUsable, appendAfter, nextReadIn, showFrom, treeVersionOf, treeWait } from '../src/mobile/present.ts';
+const lines = (from: number, to: number, step = 1) => { const out: any[] = []; for (let l = from; l <= to; l += step) out.push({ line: l, type: 'assistant', blocks: [] }); return out; };
+
+test('0.26.23: an incremental read adds only what is newer and keeps the list when nothing came', () => {
+  const prev = lines(10, 20, 2); // 10, 12 ... 20: hidden technical lines leave gaps in the numbering
+  assert.equal(appendAfter(prev, []), prev);
+  assert.equal(appendAfter(prev, lines(18, 20, 2)), prev, 'lines it already has change nothing');
+  const more = appendAfter(prev, lines(23, 27, 2));
+  assert.deepEqual(more.map(e => e.line), [10, 12, 14, 16, 18, 20, 23, 25, 27]);
+  assert.deepEqual(appendAfter(prev, lines(20, 24, 2)).map(e => e.line).slice(-3), [20, 22, 24], 'an overlapping answer is not doubled');
+  assert.deepEqual(appendAfter(lines(1, 5), lines(6, 9), 6).map(e => e.line), [4, 5, 6, 7, 8, 9], 'the kept list stays bounded');
+  assert.deepEqual(appendAfter([], lines(3, 4)).map(e => e.line), [3, 4]);
+  assert.equal(historyQuery(AFTER_PAGE, null, 1234), '?limit=400&afterLine=1234');
+  assert.equal(historyQuery(120, 55), '?limit=120&beforeLine=55');
+});
+
+test('0.26.23: an incremental answer is used only when it is not a full page and the transcript did not restart', () => {
+  assert.equal(afterUsable(500, { entries: lines(501, 510), totalLines: 510 }), true);
+  assert.equal(afterUsable(500, { entries: [], totalLines: 500 }), true);
+  assert.equal(afterUsable(500, { entries: [] }), true, 'an agent that gives no total');
+  assert.equal(afterUsable(500, { entries: lines(501, 500 + AFTER_PAGE), totalLines: 5000 }), false, 'too far behind: the last page is read instead');
+  assert.equal(afterUsable(500, { entries: [], totalLines: 40 }), false, 'a transcript shorter than what the phone has');
+  assert.equal(afterUsable(500, {} as any), false);
+});
+
+test('0.26.23: a long conversation shows its newest entries; the window follows the end only at the bottom', () => {
+  const e = lines(1, 1000);
+  assert.equal(showFrom(lines(1, SHOW_ENTRIES), null, true), 0, 'a short conversation is shown whole');
+  assert.equal(showFrom(e, null, true), 1000 - SHOW_ENTRIES);
+  const first = e[1000 - SHOW_ENTRIES].line;
+  // at the bottom the window grows by up to a third, then is cut back
+  assert.equal(showFrom(lines(1, 1050), first, true), 1000 - SHOW_ENTRIES);
+  assert.equal(showFrom(lines(1, 1101), first, true), 1101 - SHOW_ENTRIES);
+  // scrolled up it only grows: nothing moves under the reader
+  assert.equal(showFrom(lines(1, 2000), first, false), 1000 - SHOW_ENTRIES);
+  // "Load earlier" moved the start back; the kept list lost its oldest lines
+  assert.equal(showFrom(e, 401, false), 400);
+  assert.equal(showFrom(lines(500, 1500), 401, false), 0);
+  assert.equal(showFrom(lines(500, 1500), 99999, false), 1001 - SHOW_ENTRIES, 'a start line that no longer exists');
+});
+
+test('0.26.23: the list waits on the hub only with a version the request policy lets through', () => {
+  assert.equal(treeVersionOf('0a1b2c3d4e5f-6a7b8c9d0e1f'), '0a1b2c3d4e5f-6a7b8c9d0e1f');
+  for (const bad of [undefined, null, '', '12', 'abc-def', '0a1b2c-0a1b2c&wait=99', 'ZZZZZZ-000000']) assert.equal(treeVersionOf(bad), null);
+  assert.equal(treeWait('0a1b2c-0a1b2d'), '?version=0a1b2c-0a1b2d&wait=15');
+  assert.equal(treeWait(null), '');
+  assert.equal(nextReadIn(true, 15000), 0, 'a held request that ran out is asked again at once');
+  assert.equal(nextReadIn(true, 100), 1400, 'a burst of changes is not a burst of reads');
+  assert.equal(nextReadIn(false, 100), 5000, 'an older hub is polled as before');
+});

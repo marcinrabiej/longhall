@@ -1,5 +1,134 @@
 # Changelog
 
+## 0.28.8
+
+- Tests: fixtures use neutral example names (accounts, armories, mail recipients and signatures) instead of names from a real setup. No change in behaviour.
+- Tests: the Antigravity adapter test reads an empty account registry, so account profiles of the machine running the tests (and their agy conversations) no longer show up in its session list and fail it.
+
+## 0.28.7
+
+- Antigravity: the decision card of an edit to an existing file ("Accept this file edit?" under the file and its diff) now has Allow and Deny buttons in the panel, like creating a file, a command or an MCP tool call. Before, the card said "This Antigravity dialog requires the agy terminal" and could only be answered there.
+- Tests: the 0.28.5 usage report test no longer fails when its two reports are built across a millisecond boundary (`computedAt` is left out of the comparison).
+
+## 0.28.6
+
+- Session inbox: messages still waiting for a session when it is cleared (`/clear`, panel Clear, a routine's `sessions.clear`) now move to the new session id, like peer links, worker tokens, limit alerts and pins already did. Before, the next delivery found the old id ended and marked them failed ("the session has ended").
+
+## 0.28.5
+
+- Usage of account profiles: a Claude session on an account profile (e.g. `work`) now shows its share of that account's own weekly limit as a %, for this week, the 5-hour window and the whole session, like the machine owner's sessions. Longhall calibrates each profile account separately: the limit units of that profile's sessions since its weekly reset, divided by its weekly limit reading (from 5% up; until then the panel shows LU). The agent now tags the usage records of profile sessions (profiles share `~/.claude/projects`, so they were counted as the owner's before): the owner's usage page, limit periods and calibration no longer include them, and the usage page lists each profile account's sessions of its current week in a separate "Sessions · account work" box.
+- Percentages show one decimal place everywhere (`0.5%`, `94.0%`), and `< 0.1%` for smaller shares.
+
+## 0.28.4
+
+- Library skills are named by their plain name in shared project instructions. The skill list Longhall gives a session at start and resume now pairs each name with its library ID and selected copy, so `CLAUDE.md` in a team repository says `frontend-design`, not a Longhall-only ID that names nothing for anyone else; when two copies share a name, the list says so and the ID picks one. Library IDs still resolve. A `CLAUDE.md` that names a session's skill only by its plain name is now also passed to Codex and Antigravity. The docs no longer advise putting library IDs into shared files.
+- Tests: the Codex usage report test reads its 7-day window as of a fixed day after the fixture, so it no longer fails once the fixture is more than a week old.
+
+## 0.28.3
+
+- Claude Code sessions: the text Claude writes between tool calls (an explanation or a draft right before a question or a permission request) is shown in full again. By default Claude Code 2.1.3xx asks the API for the "updates" thinking display, in which that text comes back as a one-line summary ("... · summary"): the full text reached neither the terminal nor the transcript, so the panel showed one sentence above the form while Claude believed its explanation stood there. Every session Longhall starts now gets `CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0`. Running sessions get it at their next restart.
+
+## 0.28.2
+
+- Antigravity: 0.28.1 refused a start on a signed-in account when agy was renewing an expired token at that moment (agy shows its sign-in screen for 2-3 s while it does). The sign-in screen now counts only when it stays for about 10 s, and before refusing Longhall asks `agy models` for that account: when it says signed in, the session is not refused or closed and waits on.
+
+## 0.28.1
+
+- A new Codex or Antigravity session on an account that is not signed in to that tool is refused at once with a readable reason: which account and tool, the accounts of the machine on which the tool is signed in, and where to sign in (Settings > Accounts). Antigravity: its "You are currently not signed in / Select login method" screen is now recognized (before, create waited 30 s and said "agy did not show its input box"), and the session's tmux and recipe are removed, so no session is left waiting at the sign-in screen. Codex: the profile's login is checked before the thread starts (`codex login status`, about 0.1 s), so no thread is created that fails on its first message.
+- New session dialog: when agy waits for its first-run setup, the dialog says so instead of "did not show its input line".
+
+## 0.28.0
+
+- Forms quote the message to approve. When an option's preview is a message - header lines (Do / To, Temat / Subject, CC, BCC, Załączniki / Attachments...) and then its text, as a mail or a Freshdesk reply to approve - the form shows it once above the options as a formatted quote: the headers in a small table, the text with its paragraphs, lists and line breaks. The options that send it say "Sends the message quoted above" instead of repeating the raw text in a monospace box. A preview that is not a message stays as before.
+- Phone: question cards show option previews at last (the quote, other texts as before on the desktop). A question whose options carry a text to read is never sent with one tap: a tap picks the option, Send answer sends it (#10240: a mail was approved from the phone without its text ever being shown).
+
+## 0.27.9
+
+- Question forms: one way to answer. Text typed into a question's own field ("Or answer in your own words") is the answer - Enter or Send answer sends it to the session as an answer, never as a denial. 0.27.7's separate reply field and its "Send reply" button are gone: they sent the text as a denial ("the user declined"), and two send buttons sat side by side. A form with several questions goes as soon as one is answered; a question left open goes as "(not answered)", said under the buttons; Enter on an option still waits for every question. "Close form" stays the only way to close without answering. The field's tooltip, which covered the buttons, is gone.
+
+## 0.27.8
+
+- Accounts: a new coordinator (Jarl) without a named account starts on the machine's active account, like every other new session (before it always started on the default account, so a new Jarl landed on the owner's account while another one was active). Routine runs keep their own account; running sessions keep theirs.
+- New session: the Account field lists every account of the machine, the active one marked "(active)" and preselected, and any of them can be picked - the active one too, then it is sent by name. Before, the active account was an unnamed "(active)" entry and could not be chosen explicitly.
+
+## 0.27.7
+
+- Question forms: a form from Claude (or Codex) closes in one click - "Close form" (Claude is told to wait for your next message) - and takes a reply in your own words at any time: the field under the questions, "Send reply" or Enter, sends your text to the session and closes the form (answers you picked go along as a note). Before, a question card had only Deny, which opened a reason field, and a second Deny (or a reason and Enter) to close it. Permission requests keep Deny with its reason.
+- File preview: films and sound play in the right panel (mp4, mov, m4v, webm, mp3, m4a, wav and more), any size: the player reads the file in parts through the hub (HTTP Range, at most 2 MB a part), so it starts at once and can seek. A format the browser cannot play (for example AVI) says so and offers Open on the Mac. A bare film name in the conversation (`promo.mp4`) is a link too. Agents report `media-stream`; an older agent shows "Update Longhall".
+
+## 0.27.6
+
+- Sessions: a session started with the machine's local `longhall create` has no team tool (only the hub gives one), so it could receive messages from the sessions it was linked to but never send any. On 9.12.2026 the coordinator resumed an order session that way, linked it to the release session, and the order session handed its work over through the coordinator instead. Now: the Longhall MCP `sessions create` takes `resumeFrom` (an earlier session's id; the new session continues that conversation with `--resume --fork-session`, its own name and prompt, and the team tool), the tool description tells the coordinator never to start sessions with the local CLI, `sessions link` warns when a side has no team tool and says that a restart through the hub gives it one, and `longhall create` prints the same note.
+
+## 0.27.5
+
+- Panel: closing a session crashed the panel ("refresh" screen). 0.27.4 had put the hooks of the Stop background button below the input box's early return for a session that is no longer writable, so React saw fewer hooks once the session closed (error #300). The hooks are back above the early returns, and a test now fails on any hook below an early return of the input box.
+
+## 0.27.4
+
+- Sessions: "Stop background work" next to the send button of a Claude Code session whose turn has ended but which still runs shells, tasks or agents in the background (the spinning ring). The dialog lists what runs; Longhall then stops all of it through the session's own task list in the terminal (`x` in "↓ to manage" for shells and tasks, `x` in the agent selector for agents) and reports what it stopped. Before, the panel showed the ring with no way to stop anything: Stop (Escape) only interrupts a running turn. Every key is sent only on the view it belongs to; text in the input box, an open dialog or a running turn means no key at all. Stopping an agent tells Claude, which may answer with a short message. Hub: `POST /api/machines/:m/sessions/:sid/stop-background` (web panel only; never a service token or a phone).
+- Sessions: an agent row that Claude Code still shows as "stopped" or "completed" below the input box no longer counts as background work.
+
+## 0.27.3
+
+- Plan limits: the probe of Claude Code `/usage` waits until no further section appears (3 s without a new one, at most 12 s). On a second account the "Current week (Fable)" section loaded about 2 s after "Current week (all models)" and the probe, which took the first quiet half second as the end, read only the latter, so that account showed no Fable limit.
+- Plan limits: an idle Claude Code session keeps showing the values of its last request; the statusline logged them again whenever another session had logged a different value in between, and the hub read the idle session's old 19-37% as a reset in the middle of the week (an account at 80% shown at 27% or 37% for minutes). The statusline now logs a line only when the values of that session change (`rate-limits[.<profile>].last` keeps the last values of recent sessions), and a statusline reading that repeats its session's previous value never starts or confirms a reset in the middle of the window, also for lines from older statuslines.
+
+## 0.27.2
+
+- Armory > Approve all: of open proposals that change the same file only the newest is accepted; the older ones it covers are closed as replaced by it (new status "superseded", nothing of them is written), and the dialog lists them before anything happens. An older proposal that a newer one covers only in part is left for you. Before, Approve all accepted the newer one and left the older one as a conflict, and accepting that one by hand put the outdated version back.
+- Armory > Proposals: a proposal whose file now holds the content of a later accepted proposal says so by name ("#63 changed this file after this one was made; accepting this one undoes it"), the button reads "Accept (undo #63)" and its dialog asks "Undo proposal #63?". The page also lists newer proposals of the same files, with "Close as replaced by #N"; the list marks an open proposal that has a newer one. A forced accept that undoes another proposal is recorded so in the history.
+- Hub and MCP: `POST /api/armory/proposals/:id/supersede {by}` (owner only; the newer proposal must change every file of the older one); `armory action=propose` takes `supersedes: [ids]` to close the proposer's own open proposals it replaces, so a corrected version never waits next to the outdated one.
+
+## 0.27.1
+
+- Armory: what waits for you is shown at the top of every Armory section, with two separate buttons. "Deploy all" lists the changes per machine (and the machines left out and why) and deploys exactly that reviewed list; a list that changed meanwhile is refused and has to be looked at again. "Approve all" lists the open proposals and accepts each one as Accept on its page does; a proposal whose files changed in the armory since it was made is never overwritten and is left for you, named in the result. Changes the automatic deploy takes anyway show as "on the way" with "Deploy now".
+- Armory > Proposals: Accept on each open row of the list, without opening it; a proposal that would overwrite a newer armory change opens its page instead.
+- Routines: routines awaiting your approval are listed first, in their own box, with "Approve all" (one dialog listing each routine, its machine and what the dispatcher changed; each is approved with the version shown, so a change made meanwhile is refused).
+- Waiting for you: armory proposals and routines awaiting approval are linked at the top, next to the sessions' questions.
+
+## 0.27.0
+
+- Armory: agents (custom subagents) are the third library item next to skills and roles. An agent is `agents/<name>/AGENT.md` in an armory, a Claude Code subagent file; an optional `longhall.json` holds per-tool settings (Codex model and reasoning effort, Antigravity model and tools, tool selection).
+- Longhall translates each agent for every tool: Claude Code gets the file as is (`~/.claude/agents`, `.claude/agents`), Codex a TOML agent (`~/.codex/agents`, `.codex/agents`), Antigravity a Markdown agent with its own tool names (Longhall's plugin `agents/`, `.agents/agents`). The generated files say they come from the armory.
+- Agents have the same bindings as skills: All projects, a project in mode link (files in every checkout and worktree, kept out of git) or mode repo (Longhall prepares a branch with the agent for each tool and a marker `.claude/agents/.library.json`). Deploy, preview, drift, the pending list and automatic deploy cover them.
+- Armory > Library has an Agents tab: the agent's description, errors, the AGENT.md and longhall.json editor, "How each tool sees it" with the generated file per tool, where it goes, copies and repository places. Import an agent from a project folder or git; "Connect to library" takes a project's agent into a section and binds it to that project in mode repo.
+- The agent inventory lists agents in the three tools' folders and in project folders; the MCP `armory` action `library` lists agents.
+- Limits: Codex has no per-agent tool list (a read-only agent can still write there) and Codex 0.171 did not load project agents from `.codex/agents` in tests (user-level agents work). A hub older than 0.27.0 refuses a bindings.json with agent records, so remove them before rolling the hub back.
+
+## 0.26.25
+
+- Tunnel: ssh compression on by default (`LONGHALL_TUNNEL_COMPRESSION=no` turns it off). On 7.12 the Mac agent's JSON answers (tens of MB in a few minutes) shared the ssh connection with the panel and stalled its requests for 2-8 s on a good network.
+- Mac app: a single panel check that fails or takes over 4 s while the tunnel script reports "up" no longer counts as "tunnel down"; the second in a row does. Before, each stall covered the panel window and reloaded it, which looked like the panel disconnecting several times a minute.
+- Hub: logs every 10 min how much each agent sent through its connection and which methods sent the most (`agent traffic mac: ...`, only above 1 MB).
+
+## 0.26.24
+
+- "Quiet while at the computer" holds the phones' alerts again for as long as the panel reports input (owner, 7.12: "the phone alerts although I work on the Mac"). 0.26.19 capped the hold at 60 s per waiting item; with the phone's background link working again (0.26.23) the phone rang 3-22 s after the last input in the panel. A hold over 10 minutes is only logged on the hub (which panel kept the desk active); the phones alert once the input stops for the chosen time.
+
+## 0.26.23
+
+Performance of the panel, the phone, the hub and the agent (owner, 7.12: "fix the performance according to the diagnosis"; measurements in headless Chromium and on the owner's hub with 52 sessions).
+
+- Panel, long conversations. Every new transcript entry rebuilt and re-rendered every loaded entry: with 3,000 entries 0.8-2 s of script per entry and 33,000 DOM elements, so a session that worked for hours froze the tab at every step. Now only the newest 300 rows are mounted (scrolling up or "Show earlier messages" brings loaded rows back before an older page is fetched; the view does not move), unchanged rows keep their objects, and appended entries rebuild the conversation only from its last prompt. Per entry with 3,000 loaded: 1.5-11 ms, 7,000 DOM elements. A conversation left at the bottom is kept in the tab cache with its newest 600 entries.
+- Panel, hub events. A machine or session event re-rendered the whole app (422 components and every sidebar row with 43 sessions). The open session now takes its own slice of the tree and the sidebar rows are memoized: 60 components and 2 rows per event. Relative times in the sidebar tick every 15 s on their own clock.
+- Panel, loading. Pages other than the session and the overview load on demand (main chunk 904 kB to 284 kB, 255 kB to 88 kB gzipped); the session panel's side reads (usage, roles, plan limits, skills) start after the conversation; the prompt cache state is read when a turn ends and every 2 minutes, not on every activity change (each read made the agent read 400 entries); the composer draft is saved 400 ms after the last key, at once when emptied, on blur and when the page hides.
+- Phone, what it asks the hub. Eight full answers every 5 s before. Now the session list waits on the hub for a change (`GET /api/tree?version=&wait=`: answered when a session changes state, asks or finishes; otherwise once per 15 s), notifications follow each list answer, the conversation asks only for entries after its newest one (`afterLine`), other sessions are prefetched incrementally and at most every 20 s each, and the device, name style, pins and coordinator are read at start, when the app comes back to the front, after an action and once a minute (a name style changed in the panel shows on the phone within a minute or on the next resume). Idle session list: 66 to 8 requests a minute; open conversation: 102 requests and 138 kB a minute to 38 requests and 3 kB. Needs the new APK; an older hub is polled every 5 s as before.
+- Phone, long conversations. The newest 300 entries are shown; "Load earlier" first reveals what the phone already has. With 1,500 entries in a working session 20 s cost 0.6 s of script and 3.4 s of layout on a desktop CPU; now 40 ms.
+- Hub. JSON answers above 1 kB are gzipped for clients that accept it (session list 72 kB to about 6-10 kB, a history page 4-5 times smaller). A device request is authenticated once (was twice), writes `last_used_at` at most once a minute, and a successful device read leaves no audit row (92% of the audit rows of three days were phone polls); device writes, refusals, failures and every service-token call are audited as before, and no audit rows are deleted. `GET /api/tree` carries `version`; a held request answers 401 at once when its device is disconnected. An index serves the "sent by others" lookup of every opened conversation.
+- Agent. A history, usage, image, file or capture read built the whole session inventory again (every recipe ever created: 692 on the owner's Mac) whenever the last list was older than a second, because the hub's 3-second poll kept its list under another key: 134-442 ms instead of 5-11 ms. Reads now take the session from any list up to 3 s old (live state: 1 s as before); writes are unchanged. Recipes are cached by file identity and read once per list, transcripts outside a session's own project directory are found through a per-directory index (was one `existsSync` per project directory per recipe, about 40,000 per list), and the list runs `ps` without blocking the event loop.
+- Phone, alerts with the app closed (found by the on-device tests while checking this release). Since 0.26.4 the background link asks the hub with `quiet=` whenever "Quiet while at the computer" is on (the default, 30 s), but the app's own request policy did not know that parameter and refused every such request before it left the phone ("Operation not available on this device."): the link stayed on "Reconnecting…" and raised no alerts unless the setting was turned off. The policy now lets `quiet` through and a unit test checks every path the link builds against it. Needs the new APK.
+- Tests: the on-device link test, stale since 0.25.6 (cancel grace, alert title, finished-turn notices off by default), runs again and would have caught the above; a new on-device test reads a gzipped hub answer through the app's transport; two phone pairing checks that had failed since 0.26.3 are repaired; measurement specs run on demand with `LONGHALL_PERF=1` (`panel-perf`, `panel-shell-perf`, `phone-traffic`, `answer-latency -g typing`) and `agent/bench/list-bench.mjs` times the parts of a session list.
+
+## 0.26.22
+
+- A new session's first prompt survives a loaded machine (routine dysk-mac, 7.12: "start_failed - the prompt did not reach the session", the session closed unused while the Mac's hook events came 30-96 s late). The agent waits up to 20 s for the input box instead of giving up after 1.5 s, and up to 60 s instead of 20 s for the submit to show, as long as no dialog is open and the text does not stay in the box (firstPromptStuck). An empty box alone still never counts as sent.
+
+## 0.26.21
+
+- An answered question no longer comes back (owner, 7.12: "the form does not fold after Submit"; diagnosed in the "Longhall diag formularze telefon" session). After an answer from the panel or the phone the agent's cached screen still showed the question's terminal dialog for 1.5-6 s; the hub's session then had no request but a dialog, so the phone mounted a new, fully expanded "Terminal question" card with the same question (measured 4.4 s on screen) and the panel's waiting marker stayed. The agent now hides the dialog it just answered until Claude Code closes it (a dialog that stays comes back with the "not taken" warning), drops the stale capture, and the hub clears the session's dialog on the answer at once. The phone keeps a card that only repeats a question answered moments ago as its one-line answer and reads the tree again 2.5 s after an answer.
+- Phone: the conversation's entry list is no longer rebuilt on every render (each typed character and each poll re-rendered the whole conversation: 10-11 ms per keystroke with 600 entries, now about 1 ms).
+
 ## 0.26.20
 
 - Session limit per machine (owner, 7.12). Jarl and other sessions are refused a new session only when the limit's number of sessions they started already work on the machine it would start on; sessions on other machines no longer count against it. The refusal names the machine; Settings shows the count per machine (`perMachine` in `GET /api/settings/sessions`).

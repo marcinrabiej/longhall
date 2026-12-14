@@ -380,7 +380,7 @@ html:not(.anim-ok) *, html:not(.anim-ok) *::before, html:not(.anim-ok) *::after 
 .opt-hit { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
 .opt-hit:disabled { cursor: default; }
 .opt-hit:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
-.opt-linked .form-link, .opt-linked .opt-preview { position: relative; z-index: 1; }
+.opt-linked .form-link, .opt-linked .opt-preview, .opt-linked .msg-quote { position: relative; z-index: 1; }
 .plan { border: 1px solid var(--border); border-radius: 9px; padding: 10px 14px; background: var(--bg); max-height: 480px; overflow: auto; }
 
 /* composer */
@@ -395,6 +395,8 @@ html:not(.anim-ok) *, html:not(.anim-ok) *::before, html:not(.anim-ok) *::after 
 .send-btn:disabled { opacity: .35; cursor: default; }
 .stop-btn { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--panel); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; }
 .stop-btn:hover { background: var(--hover); }
+.stop-btn.bg-stop { color: var(--accent, #c4613f); border-style: dashed; }
+.stop-btn.bg-stop:disabled { cursor: default; opacity: .7; }
 .readonly-note { max-width: var(--conv-w); margin: 0 auto; text-align: center; color: var(--muted); font-size: 12.5px; padding: 10px; border: 1px dashed var(--border-strong); border-radius: 12px; }
 
 /* session panel */
@@ -798,6 +800,16 @@ table.t tr.sub-row > td { background: var(--bg); padding: 8px 10px 10px 24px; }
 .armory-tab.cur { font-weight: 600; background: var(--active); box-shadow: inset 3px 0 0 var(--accent); }
 .armory-tab.cur .an-ico { color: var(--accent); }
 .armory-main { min-width: 0; }
+/* 0.27.1: what waits for you at the top of the Armory (Deploy all, Approve all) */
+.armory-actions { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
+.armory-actions .aa-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border)); background: var(--amber-soft); border-radius: var(--radius); font-size: 13px; }
+.armory-actions .aa-item .btn { flex: none; }
+.waiting-also { display: flex; flex-direction: column; gap: 6px; margin: 0 0 14px; }
+.waiting-also .aa-item { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border)); background: var(--amber-soft); border-radius: var(--radius); font-size: 13px; color: inherit; text-decoration: none; }
+/* 0.27.1: routines awaiting approval, above the rest */
+.rl-await { border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--border)); background: var(--amber-soft); border-radius: var(--radius); padding: 10px 12px; margin: 0 0 14px; }
+.rl-await-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13.5px; }
+.rl-await .rlist { margin: 0; }
 .armory-sec-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .armory-sec-head h2 { margin: 0 !important; font-family: var(--serif); font-size: 21px; font-weight: 600; }
 @media (max-width: 900px) {
@@ -1650,6 +1662,8 @@ textarea.input.other-ans { resize: none; overflow: hidden; font-family: inherit;
 /* 0.18.12: dictated / long text wraps and the field grows (no horizontal scrolling); the Deny reason the same way */
 textarea.input.other-ans { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow-y: auto; }
 .perm-actions .deny-reason { flex: 1 1 260px; min-width: 0; width: auto; }
+/* 0.27.9: the "not answered" note never wraps the row (a long form kept at its bottom must not move) */
+.perm-actions [data-testid="ask-partial"] { flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 0.18.12: with a reason typed Deny is the default button (Enter) */
 .btn.danger.solid { background: var(--red); border-color: var(--red); color: #fff; }
 .tui-unapplied { margin-bottom: 8px; display: flex; flex-direction: column; gap: 6px; }
@@ -2498,6 +2512,8 @@ td[data-covered="1"] .lib-cell input:checked { opacity: .55; }
 .lib-group { font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 8px 8px 2px; overflow-wrap: anywhere; }
 .lib-help { font-size: 12px; max-width: 72ch; }
 .lib-copies-act li { flex-direction: column; align-items: stretch; gap: 6px; }
+.lib-agent-tools li { display: block; }
+.lib-agent-tools .pre { max-height: 360px; overflow: auto; white-space: pre-wrap; }
 .lib-copy-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .lib-copy-where { overflow-wrap: anywhere; min-width: 0; }
 .lib-copy .lib-actions .btn.cur { background: var(--active); }
@@ -2628,6 +2644,10 @@ body.rp-dragging iframe { pointer-events: none; }
 .fp-actions .btn.active { background: var(--active); color: var(--text); }
 .fp-body { flex: 1; min-height: 0; overflow: auto; position: relative; }
 .fp-img-body { display: flex; align-items: center; justify-content: center; padding: 14px; background-color: var(--bg); background-image: linear-gradient(45deg, var(--hover) 25%, transparent 25%), linear-gradient(-45deg, var(--hover) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--hover) 75%), linear-gradient(-45deg, transparent 75%, var(--hover) 75%); background-size: 18px 18px; background-position: 0 0, 0 9px, 9px -9px, -9px 0; }
+/* 0.27.7: films and sound in the preview */
+.fp-video { display: block; width: 100%; max-height: 100%; margin: auto; background: #000; border-radius: 2px; }
+.fp-audio-wrap { display: flex; align-items: center; justify-content: center; padding: 32px 16px; }
+.fp-audio { width: 100%; max-width: 520px; }
 .fp-img { max-width: 100%; max-height: 100%; object-fit: contain; cursor: zoom-in; box-shadow: 0 1px 6px rgba(0,0,0,.12); border-radius: 2px; }
 .fp-img-body.actual { display: block; }
 .fp-img-body.actual .fp-img { max-width: none; max-height: none; cursor: zoom-out; }

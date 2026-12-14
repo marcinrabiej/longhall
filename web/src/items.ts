@@ -83,37 +83,58 @@ const isPrompt = (e: Entry) => e.type === 'user' && !e.isMeta && !e.isSidechain 
  * hangs off the first one's attachments with no assistant entry between them. Returns their transcript lines.
  */
 export function withdrawnPrompts(entries: Entry[]): Set<number> {
-  const out = new Set<number>();
-  const byUuid = new Map<string, Entry>();
-  const children = new Set<string>();
-  for (const e of entries) { if (e.uuid) byUuid.set(e.uuid, e); if (e.parentUuid) children.add(e.parentUuid); }
-  const later = new Map<string, number>(); // parentUuid -> line of the last prompt with that parent
-  for (const e of entries) if (isPrompt(e) && e.parentUuid) later.set(e.parentUuid, e.line);
-  for (const e of entries) {
-    if (!isPrompt(e)) continue;
-    // a sibling that came later
-    if (e.uuid && e.parentUuid && !children.has(e.uuid)) { const last = later.get(e.parentUuid); if (last !== undefined && last > e.line) out.add(e.line); }
-    // up the chain from this prompt through entries that are not an answer (attachments, system lines, meta) - the
-    // first user entry reached without an assistant entry on the way was not answered (a command, an "interrupted"
-    // marker or a summary reached this way is never a bubble, so marking it changes nothing)
-    let p = e.parentUuid ? byUuid.get(e.parentUuid) : undefined;
-    for (let i = 0; p && i < 200; i++) {
-      if (p.type === 'assistant' || p.isSidechain) break;
-      if (isPrompt(p)) { out.add(p.line); break; }
-      p = p.parentUuid ? byUuid.get(p.parentUuid) : undefined;
-    }
-  }
-  return out;
+  const ix = new PromptIndex();
+  ix.sync(entries);
+  return ix.withdrawn();
 }
 
-export function buildItems(entries: Entry[], opts: { showTech?: boolean } = {}): { items: Item[]; results: Map<string, { b: ToolResultB; line: number }> } {
+/**
+ * 0.26.23: what withdrawnPrompts needs, kept up to date as entries are appended (a long conversation built these maps
+ * from every entry on every new one). `sync` adds the entries past the ones it has; they must be the same in front.
+ */
+export class PromptIndex {
+  n = 0;
+  private byUuid = new Map<string, Entry>();
+  private children = new Set<string>();
+  private later = new Map<string, number>(); // parentUuid -> line of the last prompt with that parent
+  private prompts: Entry[] = [];
+  sync(entries: Entry[]) {
+    for (; this.n < entries.length; this.n++) {
+      const e = entries[this.n];
+      if (e.uuid) this.byUuid.set(e.uuid, e);
+      if (e.parentUuid) this.children.add(e.parentUuid);
+      if (isPrompt(e)) { this.prompts.push(e); if (e.parentUuid) this.later.set(e.parentUuid, e.line); }
+    }
+  }
+  withdrawn(): Set<number> {
+    const out = new Set<number>();
+    const { byUuid, children, later } = this;
+    for (const e of this.prompts) {
+      // a sibling that came later
+      if (e.uuid && e.parentUuid && !children.has(e.uuid)) { const last = later.get(e.parentUuid); if (last !== undefined && last > e.line) out.add(e.line); }
+      // up the chain from this prompt through entries that are not an answer (attachments, system lines, meta) - the
+      // first user entry reached without an assistant entry on the way was not answered (a command, an "interrupted"
+      // marker or a summary reached this way is never a bubble, so marking it changes nothing)
+      let p = e.parentUuid ? byUuid.get(e.parentUuid) : undefined;
+      for (let i = 0; p && i < 200; i++) {
+        if (p.type === 'assistant' || p.isSidechain) break;
+        if (isPrompt(p)) { out.add(p.line); break; }
+        p = p.parentUuid ? byUuid.get(p.parentUuid) : undefined;
+      }
+    }
+    return out;
+  }
+}
+
+/** opts.withdrawn: withdrawnPrompts of the whole conversation, when `entries` is only its end (0.26.23, convBuild.ts) */
+export function buildItems(entries: Entry[], opts: { showTech?: boolean; withdrawn?: Set<number> } = {}): { items: Item[]; results: Map<string, { b: ToolResultB; line: number }> } {
   const results = new Map<string, { b: ToolResultB; line: number }>();
   // tool results from entries of any type: Claude Code puts them into user entries, a Codex app-server item carries
   // its call and its result in one assistant entry
   for (const e of entries) for (const b of e.blocks) if (b.kind === 'tool_result') results.set(b.toolUseId, { b, line: e.line });
   const items: Item[] = [];
   const byMsg = new Map<string, Extract<Item, { kind: 'assistant' }>>();
-  const withdrawn = withdrawnPrompts(entries);
+  const withdrawn = opts.withdrawn ?? withdrawnPrompts(entries);
   for (const e of entries) {
     if (e.isSidechain) continue;
     if (e.type === 'assistant') {

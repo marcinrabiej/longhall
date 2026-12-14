@@ -26,3 +26,26 @@ export function giveBack(machine: string, sessionId: string, msg: string, store:
   try { current = store.getItem(key) || ''; } catch {}
   storeDraft(key, withGivenBack(current, msg), store);
 }
+
+/**
+ * 0.26.23: the draft follows the box 400 ms after the last key instead of on every key. An empty box is written at once
+ * (a sent message must not come back after a reload); flush() writes what waits (blur, page hide), cancel() drops it
+ * (the composer closing writes the box's current text itself).
+ */
+export function draftWriter(write: (key: string, text: string) => void = (k, t) => storeDraft(k, t), ms = 400) {
+  let pending: { key: string; text: string } | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const stop = () => { if (timer) clearTimeout(timer); timer = null; };
+  const flush = () => { stop(); const p = pending; pending = null; if (p) write(p.key, p.text); };
+  return {
+    put(key: string, text: string) {
+      if (pending && pending.key !== key) flush();
+      pending = { key, text };
+      if (!text) { flush(); return; }
+      stop();
+      timer = setTimeout(flush, ms);
+    },
+    flush,
+    cancel() { stop(); pending = null; },
+  };
+}

@@ -1,11 +1,12 @@
 import { backgroundCount } from '../meta';
 import { useCoordinator, coordinatorView } from '../coordinator';
 import { CoordinatorPicker } from './CoordinatorChoice';
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight, ChevronDown, Plus, Plug, BarChart3, Settings, LogOut, Folder, FolderOpen, FolderGit2, Bell, Server, Laptop, RefreshCw, KanbanSquare, CalendarClock, Trash2, Shield, Pencil, ExternalLink, Copy, History, Eye, EyeOff, Pin, PinOff, Smartphone, KeyRound, ListChecks } from 'lucide-react';
 import type { MachineNode, DirNode, SessionNode, MachineEntry } from '../types';
-import { useStore, toast } from '../store';
+import { useStore, toast, getState } from '../store';
+import { sameProps, stableMap, useClock } from '../memo';
 import { href, Route } from '../router';
 import { StateDot, SeenDot, LockIcon, ToolBadge, ProfileBadge } from './Badges';
 import { ago, cls, plural, sessionTitle, STATE_LABEL } from '../util';
@@ -21,14 +22,16 @@ import { canEnd, endSession, renameSession } from './NamePrompt';
 import { HoverCard } from './Tip';
 import { TabLimits } from './PlanLimits';
 import { sessionNaming, sessionWaiting, waitingItems } from '../sessionPresentation';
-import { useRoutinesAwaiting } from './RoutinesPage';
+import { useRoutinesAwaiting } from '../routinesAwaiting';
 import { recentSessions, orderRecent, isQuiet, QUIET_HOURS, pinnedSessions } from '../recent';
 import { useRecentCount } from '../display';
 import { needsClick, useOpenProposals, usePendingDeploy } from './armory/Proposals';
 import { usePins, setPinned } from '../pins';
 import { HallMark } from './HallMark';
-import { ProfileSwitch } from './ProfileSwitch';
+import { ProfileSwitch as ProfileSwitchRaw } from './ProfileSwitch';
 import { getOnboarding, subscribeOnboarding } from '../onboarding';
+
+const ProfileSwitch = memo(ProfileSwitchRaw); // 0.26.23: no props - nothing to redo on a tree event
 
 /** Right-click menu of a session row (rename, close, open, copy id). */
 interface SessMenu { x: number; y: number; m: MachineNode; s: SessionNode; name: string }
@@ -70,14 +73,14 @@ const lsSafe = () => { try { return typeof localStorage === 'undefined' ? null :
  * Tool filter above the tree (All / Claude / Codex / Antigravity), remembered in the browser (localStorage
  * longhall-tool-filter). The Antigravity tab shows when a machine has the agy CLI or there are agy sessions.
  */
-function ToolFilterBar({ value, onChange, counts, agy }: { value: ToolFilter; onChange: (v: ToolFilter) => void; counts: Record<ToolFilter, number>; agy: boolean }) {
+const ToolFilterBar = memo(function ToolFilterBar({ value, onChange, counts, agy }: { value: ToolFilter; onChange: (v: ToolFilter) => void; counts: Record<ToolFilter, number>; agy: boolean }) {
   return (
     <div className="tool-filter" data-testid="tool-filter" role="group" aria-label="Show sessions of">
       {TOOL_FILTERS.filter(f => f !== 'antigravity' || agy || counts[f] > 0 || value === f).map(f => <HoverCard key={f} content={() => <TabLimits tab={f} />} testId={`tab-limits-card-${f}`}><button type="button" className={cls('tf-btn', value === f && 'cur')} aria-pressed={value === f} data-tool-filter={f} onClick={() => onChange(f)} aria-label={f === 'all' ? 'All sessions' : `${TOOL_LABEL[f]} sessions only`}>{f === 'all' ? 'All' : TOOL_LABEL[f]}<span className="tf-n">{counts[f]}</span></button></HoverCard>)}
       <OldToggle />
     </div>
   );
-}
+});
 
 /**
  * Old sessions hidden (default): no "Ended" and "Older" groups, and directories outside the configured ones that have
@@ -144,10 +147,20 @@ export function SessTip() {
   return createPortal(<div className="hover-tip sess-tip" role="tooltip" data-testid="sess-tip" style={{ left: t.x - 8, top: t.y, height: t.h, lineHeight: `${t.h - 2}px`, maxWidth: `calc(100vw - ${Math.max(0, t.x - 8)}px - 12px)` }}>{t.name}</div>, document.body);
 }
 
-function SessionRow({ m, s, active, dup, aliases, indent = 0, context, quiet }: { m: MachineNode; s: SessionNode; active: boolean; dup?: number; aliases?: string[]; indent?: number; context?: string; quiet?: boolean }) {
-  const state = m.status !== 'online' ? 'unknown' : s.state;
+/** 0.26.23: the relative time of a row, refreshed by the shared clock (the row itself re-renders only with its session). */
+function Ago({ iso }: { iso: string | null | undefined }) { useClock(); return <>{ago(iso)}</>; }
+
+/** The machine node as it is now (the context menu reads it when it opens; rows get only the machine's name and state). */
+const machineNow = (name: string) => getState().tree.find(x => x.name === name);
+
+/**
+ * 0.26.23: memoized on the session object (shareEqual keeps an unchanged session identical across hub snapshots) and
+ * the machine's name and state - a machine event re-renders the rows of the sessions it changed, not all of them.
+ */
+const SessionRow = memo(function SessionRow({ mName, mStatus, mStale, s, active, dup, aliases, indent = 0, context, quiet }: { mName: string; mStatus: MachineNode['status']; mStale: boolean; s: SessionNode; active: boolean; dup?: number; aliases?: string[]; indent?: number; context?: string; quiet?: boolean }) {
+  const state = mStatus !== 'online' ? 'unknown' : s.state;
   const tool = sessionTool(s);
-  const requestCount = m.status === 'online' && !m.stale ? sessionWaiting(s).count : 0;
+  const requestCount = mStatus === 'online' && !mStale ? sessionWaiting(s).count : 0;
   const depth = s.depth || 0;
   const foreign = tool === 'codex' && !s.managed;
   const unmanagedNote = s.managed ? '' : foreign ? ` (read-only Codex thread, owner: ${codexOwner(s)})` : ' (unmanaged)';
@@ -160,7 +173,7 @@ function SessionRow({ m, s, active, dup, aliases, indent = 0, context, quiet }: 
   // the title always wins the row: the secondary label shrinks first, the lock is a quiet glyph, the tool badge is a
   // fixed-width tag in the last column (0.15.2: claude / codex / gemini), after the right-aligned age - both line up
   return (
-    <a className={cls('sess', active && 'active', s.state === 'ended' && 'ended', depth > 0 && 'sub-thread', quiet && 'quiet')} href={href.session(m.name, s.sessionId)} onContextMenu={e => { e.preventDefault(); openSessMenu({ x: e.clientX, y: e.clientY, m, s, name: shown.full || shown.text }); }} {...rowTip(tipName, tipDetail, shown.text !== shown.full)} data-session={s.sessionId} data-state={state} data-tool={tool} data-depth={depth || undefined} data-untitled={shown.untitled ? '1' : undefined} style={depth > 0 || indent ? { paddingLeft: SESS_PAD + indent + 14 * depth } : undefined}>
+    <a className={cls('sess', active && 'active', s.state === 'ended' && 'ended', depth > 0 && 'sub-thread', quiet && 'quiet')} href={href.session(mName, s.sessionId)} onContextMenu={e => { e.preventDefault(); const m = machineNow(mName); if (m) openSessMenu({ x: e.clientX, y: e.clientY, m, s, name: shown.full || shown.text }); }} {...rowTip(tipName, tipDetail, shown.text !== shown.full)} data-session={s.sessionId} data-state={state} data-tool={tool} data-depth={depth || undefined} data-untitled={shown.untitled ? '1' : undefined} style={depth > 0 || indent ? { paddingLeft: SESS_PAD + indent + 14 * depth } : undefined}>
       <SeenDot state={state} bg={!!s.background?.length} unseen={s.unseen && !(active && document.hasFocus())} />
       <span className={cls('sess-label', !s.managed && 'has-lock')}>
         <span className={cls('name', shown.untitled && 'untitled')} data-testid="sess-name">{shown.text}</span>
@@ -177,13 +190,13 @@ function SessionRow({ m, s, active, dup, aliases, indent = 0, context, quiet }: 
         {/* 0.15.4: the same spinning mark while the session itself works; 0.15.3: background agents still running after the main turn ended */}
         {state === 'working' ? <span className="bg-mark" data-testid="sess-working" title={s.background?.length ? `working · background: ${backgroundCount(s.background)}` : 'working'} />
           : !!s.background?.length && state !== 'ended' && <span className="bg-mark" data-testid="sess-bg" title={`in the background: ${backgroundCount(s.background)}`} />}
-        <span className="time">{state === 'restarting' ? STATE_LABEL[state] : ago(s.lastActivity)}</span>
-        <ProfileBadge machine={m.name} profile={s.profile} />
+        <span className="time">{state === 'restarting' ? STATE_LABEL[state] : <Ago iso={s.lastActivity} />}</span>
+        <ProfileBadge machine={mName} profile={s.profile} />
         <ToolBadge tool={tool} />
       </span>
     </a>
   );
-}
+}, sameProps);
 
 /**
  * 0.15.8: the open session stays in the tree after it ends only when it was opened already ended (from the Ended group,
@@ -199,7 +212,10 @@ function keepEndedOpen(machine: string, activeSid: string | null, s: SessionNode
   return !openTrack.wasLive;
 }
 
-function DirView({ m, d, route, onNew, dups, filter, children = [], nested = false }: { m: MachineNode; d: DirNode; route: Route; onNew: (dir: string) => void; dups: Map<string, number>; filter: ToolFilter; children?: DirNode[]; nested?: boolean }) {
+/** 0.26.23: memoized; gets the machine's name and state instead of the machine node (a new object on every event). */
+type DirProps = { mName: string; mStatus: MachineNode['status']; mStale: boolean; d: DirNode; activeSid: string | null; onNew: (machine?: string, dir?: string) => void; dups: Map<string, number>; filter: ToolFilter; children?: DirNode[]; nested?: boolean; now: number };
+const DirView = memo(function DirView({ mName, mStatus, mStale, d, activeSid, onNew, dups, filter, children = [], nested = false, now }: DirProps) {
+  const m = { name: mName, status: mStatus };
   const [collapsed, toggle] = useCollapsed(`${m.name}:${d.path}`, d.sessions.length === 0 && !children.some(c => c.sessions.length));
   const [endedCollapsed, toggleEnded] = useCollapsed(`${m.name}:${d.path}:ended`, true);
   // "show all" is remembered too (node <machine>:<dir>:all, collapsed by default = 8 sessions)
@@ -208,14 +224,12 @@ function DirView({ m, d, route, onNew, dups, filter, children = [], nested = fal
   const sessions = filterByTool(d.sessions, filter);
   const [olderCollapsed, toggleOlder] = useCollapsed(`${m.name}:${d.path}:older`, true);
   const [hideOld] = useHideOld();
-  const now = Date.now();
   const allLive = sessions.filter(s => s.state !== 'ended');
   // quiet sessions (idle, no activity for a day) fold under "Older"; the active one stays visible
   const older = allLive.filter(s => isQuiet(s, now));
   const live = allLive.filter(s => !isQuiet(s, now));
   const ended = sessions.filter(s => s.state === 'ended');
   const shown = all ? live : live.slice(0, 8);
-  const activeSid = route.name === 'session' && route.machine === m.name ? route.sessionId : null;
   // the open session seen live is remembered before it ends (keepEndedOpen)
   for (const s of allLive) keepEndedOpen(m.name, activeSid, s);
   const kidSessions = children.flatMap(c => filterByTool(c.sessions, filter));
@@ -236,26 +250,26 @@ function DirView({ m, d, route, onNew, dups, filter, children = [], nested = fal
         {collapsed && liveCount > 0 && <span className="dcount">{liveCount}</span>}
         <span className="actions" onClick={e => e.stopPropagation()}>
           {d.configured && m.status === 'online' && <a className="btn ghost icon sm" href={href.mcp(m.name, d.path)} title="MCP servers"><Plug size={13} /></a>}
-          {m.status === 'online' && <button className="btn ghost icon sm" title={`New session in ${d.name}`} onClick={() => onNew(d.path)} data-testid="new-session-dir"><Plus size={14} /></button>}
+          {m.status === 'online' && <button className="btn ghost icon sm" title={`New session in ${d.name}`} onClick={() => onNew(mName, d.path)} data-testid="new-session-dir"><Plus size={14} /></button>}
         </span>
       </div>
       {!collapsed && <>
         {/* sub-projects (own CLAUDE.md / .claude / .mcp.json) nested under their directory, before its sessions */}
-        {children.map(c => <DirView key={c.path} m={m} d={c} route={route} onNew={onNew} dups={dups} filter={filter} nested />)}
-        {shown.map(s => <SessionRow key={s.sessionId} m={m} s={s} active={activeSid === s.sessionId} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={d.aliases} indent={indent} />)}
+        {children.map(c => <DirView key={c.path} mName={mName} mStatus={mStatus} mStale={mStale} d={c} activeSid={activeSid} onNew={onNew} dups={dups} filter={filter} nested now={now} />)}
+        {shown.map(s => <SessionRow key={s.sessionId} mName={mName} mStatus={mStatus} mStale={mStale} s={s} active={activeSid === s.sessionId} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={d.aliases} indent={indent} />)}
         {live.length > shown.length && <button className="more-link" onClick={toggleAll}>show all ({live.length})</button>}
         {all && live.length > 8 && <button className="more-link" onClick={toggleAll}>show less</button>}
         {/* 0.16.11: the groups of a directory come after its sub-projects and live sessions - Ended, then Older - and are
             indented like the directory's sessions (a sub-project's groups looked like its parent's) */}
         {/* ended sessions (24 h; Antigravity index conversations 7 days) collapsed under "Ended"; the active ended one stays visible */}
         {ended.length > 0 && !hideOld && <button className="ended-group" style={{ paddingLeft: indent + 1 }} onClick={toggleEnded} data-testid="ended-group" data-collapsed={endedCollapsed ? '1' : '0'} title="Claude Code and Longhall sessions ended in the last 24 h, Antigravity conversations of the last 7 days">{endedCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />} Ended ({ended.length})</button>}
-        {ended.filter(s => (!endedCollapsed && !hideOld) || keepEndedOpen(m.name, activeSid, s)).map(s => <SessionRow key={s.sessionId} m={m} s={s} active={activeSid === s.sessionId} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={d.aliases} indent={indent} />)}
+        {ended.filter(s => (!endedCollapsed && !hideOld) || keepEndedOpen(m.name, activeSid, s)).map(s => <SessionRow key={s.sessionId} mName={mName} mStatus={mStatus} mStale={mStale} s={s} active={activeSid === s.sessionId} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={d.aliases} indent={indent} />)}
         {older.length > 0 && !hideOld && <button className="ended-group older-group" style={{ paddingLeft: indent + 1 }} onClick={toggleOlder} data-testid="older-group" data-collapsed={olderCollapsed ? '1' : '0'} title={`Idle sessions without activity for more than ${QUIET_HOURS} h`}>{olderCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />} Older ({older.length}, idle &gt; {QUIET_HOURS} h)</button>}
-        {older.filter(s => (!olderCollapsed && !hideOld) || activeSid === s.sessionId).map(s => <SessionRow key={s.sessionId} m={m} s={s} active={activeSid === s.sessionId} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={d.aliases} indent={indent} quiet />)}
+        {older.filter(s => (!olderCollapsed && !hideOld) || activeSid === s.sessionId).map(s => <SessionRow key={s.sessionId} mName={mName} mStatus={mStatus} mStale={mStale} s={s} active={activeSid === s.sessionId} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={d.aliases} indent={indent} quiet />)}
       </>}
     </div>
   );
-}
+}, sameProps);
 
 /** Removing a machine added in the panel: confirmation (optional uninstall), second confirmation for the default install. */
 async function removeMachine(name: string, entry: MachineEntry | undefined) {
@@ -314,7 +328,7 @@ function CoordinatorSection({ tree, route, dups }: { tree: MachineNode[]; route:
   const { active, candidates, unavailable, followed } = coordinatorView(tree, c.selection);
   return <section className="recent active-coordinator" data-testid="active-coordinator" aria-label="Active Jarl">
     <div className="coordinator-heading"><strong>Active Jarl</strong><CoordinatorPicker /></div>
-    {!c.loaded || c.error ? <p className="hint">{c.error ? 'The active Jarl could not be checked. Reconnect before changing the coordinator.' : 'Loading coordinator…'}</p> : active ? <SessionRow m={active.m} s={active.s} active={route.name === 'session' && route.machine === active.m.name && route.sessionId === active.s.sessionId} dup={dups.get(`${active.m.name}/${active.s.sessionId}`)} aliases={active.dir.aliases} context={active.m.name} /> :
+    {!c.loaded || c.error ? <p className="hint">{c.error ? 'The active Jarl could not be checked. Reconnect before changing the coordinator.' : 'Loading coordinator…'}</p> : active ? <SessionRow mName={active.m.name} mStatus={active.m.status} mStale={active.m.stale} s={active.s} active={route.name === 'session' && route.machine === active.m.name && route.sessionId === active.s.sessionId} dup={dups.get(`${active.m.name}/${active.s.sessionId}`)} aliases={active.dir.aliases} context={active.m.name} /> :
       <p className="hint">{!c.loaded ? 'Loading coordinator…' : unavailable ? `${c.selection!.name} is unavailable. Choose another Jarl; collected reports wait for it.` : candidates.length > 1 ? 'Several sessions have the Jarl role. Choose the main coordinator.' : 'No active Jarl. Assign the role in session settings, then choose it here.'}</p>}
     {c.loaded && !c.error && active && followed && <p className="hint" data-testid="coordinator-followed">Followed the restarted session.</p>}
   </section>;
@@ -338,7 +352,7 @@ function PinnedSection({ tree, route, dups }: { tree: MachineNode[]; route: Rout
         <span>Pinned</span>
         <span className="meta">{items.length}</span>
       </div>
-      {!collapsed && items.map(({ m, s, dir }) => <SessionRow key={`${m.name}/${s.sessionId}`} m={m} s={s} active={activeKey === `${m.name}/${s.sessionId}`} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={dir.aliases} context={`${dir.name} · ${m.name}`} />)}
+      {!collapsed && items.map(({ m, s, dir }) => <SessionRow key={`${m.name}/${s.sessionId}`} mName={m.name} mStatus={m.status} mStale={m.stale} s={s} active={activeKey === `${m.name}/${s.sessionId}`} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={dir.aliases} context={`${dir.name} · ${m.name}`} />)}
     </div>
   );
 }
@@ -367,15 +381,16 @@ function RecentSection({ tree, route, dups, filter }: { tree: MachineNode[]; rou
         <span>Recent</span>
         <span className="meta">{items.length}</span>
       </div>
-      {!collapsed && items.map(({ m, s, dir }) => <SessionRow key={`${m.name}/${s.sessionId}`} m={m} s={s} active={activeKey === `${m.name}/${s.sessionId}`} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={dir.aliases} context={`${dir.name} · ${m.name}`} />)}
+      {!collapsed && items.map(({ m, s, dir }) => <SessionRow key={`${m.name}/${s.sessionId}`} mName={m.name} mStatus={m.status} mStale={m.stale} s={s} active={activeKey === `${m.name}/${s.sessionId}`} dup={dups.get(`${m.name}/${s.sessionId}`)} aliases={dir.aliases} context={`${dir.name} · ${m.name}`} />)}
     </div>
   );
 }
 
-function MachineView({ m, route, onNew, entry, dups, filter }: { m: MachineNode; route: Route; onNew: (machine: string, dir?: string) => void; entry?: MachineEntry; dups: Map<string, number>; filter: ToolFilter }) {
+const MachineView = memo(function MachineView({ m, activeSid, onNew, entry, dups, filter, now }: { m: MachineNode; activeSid: string | null; onNew: (machine?: string, dir?: string) => void; entry?: MachineEntry; dups: Map<string, number>; filter: ToolFilter; now: number }) {
   const [collapsed, toggle] = useCollapsed(`m:${m.name}`);
   const Icon = m.info?.platform === 'darwin' ? Laptop : Server;
-  const n = m.dirs.reduce((a, d) => a + filterByTool(d.sessions, filter).filter(s => s.state !== 'ended').length, 0);
+  const n = useMemo(() => m.dirs.reduce((a, d) => a + filterByTool(d.sessions, filter).filter(s => s.state !== 'ended').length, 0), [m.dirs, filter]);
+  const dirs = useMemo(() => dirTree(m.dirs), [m.dirs]);
   const auth = authNote(m.claudeAuth);
   return (
     <div className="machine" data-machine={m.name} data-status={m.status}>
@@ -391,24 +406,32 @@ function MachineView({ m, route, onNew, entry, dups, filter }: { m: MachineNode;
         {entry?.removable && <button className="btn ghost icon sm machine-remove" title="Remove machine (added in the panel)" data-testid="machine-remove" data-machine={m.name} onClick={e => { e.stopPropagation(); removeMachine(m.name, entry); }}><Trash2 size={13} /></button>}
       </div>
       {m.status !== 'online' && !collapsed && <div className="faint" style={{ fontSize: 11.5, padding: `0 8px 4px ${DIR_PAD}px` }}>{m.lastError ? `${m.lastError}. ` : ''}{m.stale && m.dirs.some(d => d.sessions.length) ? 'Last seen sessions:' : ''}</div>}
-      {!collapsed && dirTree(m.dirs).map(({ dir, children }) => <DirView key={dir.path} m={m} d={dir} children={children} route={route} onNew={d => onNew(m.name, d)} dups={dups} filter={filter} />)}
+      {!collapsed && dirs.map(({ dir, children }) => <DirView key={dir.path} mName={m.name} mStatus={m.status} mStale={m.stale} d={dir} children={children} activeSid={activeSid} onNew={onNew} dups={dups} filter={filter} now={now} />)}
     </div>
   );
-}
+});
 
-export function Sidebar({ route, onNew, onNavigate }: { route: Route; onNew: (machine?: string, dir?: string) => void; onNavigate: () => void }) {
+/**
+ * 0.26.23: memoized (App passes stable callbacks); the lists derived from the tree are computed once per tree, the
+ * machine views, folders and rows are memoized below - a machine event re-renders the rows of the sessions it changed.
+ */
+export const Sidebar = memo(function Sidebar({ route, onNew, onNavigate }: { route: Route; onNew: (machine?: string, dir?: string) => void; onNavigate: () => void }) {
   const tree = useStore(s => s.tree);
   const ws = useStore(s => s.ws);
   const orders = useStore(s => s.orders);
-  const waiting = waitingItems(tree);
-  const dups = duplicates(tree);
+  // relative times and the "Older" folding follow the clock even when no event comes
+  const now = useClock();
+  const waiting = useMemo(() => waitingItems(tree), [tree]);
+  const lastDups = useRef<Map<string, number> | null>(null);
+  const dups = useMemo(() => (lastDups.current = stableMap(lastDups.current, duplicates(tree))), [tree]);
   const setupPending = !!useSyncExternalStore(subscribeOnboarding, getOnboarding)?.pending;
-  const ordersAttention = orders.filter(o => o.status === 'waiting' || o.status === 'review').length;
-  const ordersActive = orders.filter(o => o.status === 'in_progress' || o.status === 'waiting' || o.status === 'review' || o.status === 'new').length;
+  const { ordersAttention, ordersActive } = useMemo(() => ({
+    ordersAttention: orders.filter(o => o.status === 'waiting' || o.status === 'review').length,
+    ordersActive: orders.filter(o => o.status === 'in_progress' || o.status === 'waiting' || o.status === 'review' || o.status === 'new').length,
+  }), [orders]);
   const [addDlg, setAddDlg] = useState(false);
   const [filter, setFilterState] = useState<ToolFilter>(() => readToolFilter(lsSafe()));
-  const setFilter = (v: ToolFilter) => { setFilterState(v); writeToolFilter(lsSafe(), v); };
-  const liveAll = tree.flatMap(m => m.dirs.flatMap(d => d.sessions)).filter(s => s.state !== 'ended');
+  const setFilter = useCallback((v: ToolFilter) => { setFilterState(v); writeToolFilter(lsSafe(), v); }, []);
   const openProposals = useOpenProposals();
   // 0.16.27: routines with the dispatcher's changes awaiting your approval
   const routinesAwaiting = useRoutinesAwaiting();
@@ -416,7 +439,13 @@ export function Sidebar({ route, onNew, onNavigate }: { route: Route; onNew: (ma
   const undeployed = needsClick(pendingDeploy); // 0.23.13: without the changes the automatic deploy takes
   const armoryNotes = [openProposals ? `${openProposals} proposal${openProposals === 1 ? '' : 's'} waiting for your decision` : '', undeployed ? `${undeployed} change${undeployed === 1 ? '' : 's'} not deployed` : ''].filter(Boolean);
   const armoryTip = armoryNotes.length ? `Armory: ${armoryNotes.join(' · ')}` : 'Armory: inventory and managed setup of the nodes';
-  const toolCounts: Record<ToolFilter, number> = { all: liveAll.length, claude: liveAll.filter(s => sessionTool(s) === 'claude').length, codex: liveAll.filter(s => sessionTool(s) === 'codex').length, antigravity: liveAll.filter(s => sessionTool(s) === 'antigravity').length };
+  const lastCounts = useRef<Record<ToolFilter, number> | null>(null);
+  const toolCounts = useMemo(() => {
+    const liveAll = tree.flatMap(m => m.dirs.flatMap(d => d.sessions)).filter(s => s.state !== 'ended');
+    const c: Record<ToolFilter, number> = { all: liveAll.length, claude: liveAll.filter(s => sessionTool(s) === 'claude').length, codex: liveAll.filter(s => sessionTool(s) === 'codex').length, antigravity: liveAll.filter(s => sessionTool(s) === 'antigravity').length };
+    const p = lastCounts.current;
+    return (lastCounts.current = p && TOOL_FILTERS.every(f => p[f] === c[f]) ? p : c);
+  }, [tree]);
   // which machines can be removed (added in the panel) - on start and whenever the machine list changes
   const [entries, setEntries] = useState<Record<string, MachineEntry>>({});
   const names = tree.map(m => m.name).sort().join('\0');
@@ -469,7 +498,7 @@ export function Sidebar({ route, onNew, onNavigate }: { route: Route; onNew: (ma
         {tree.length > 0 && <CoordinatorSection tree={tree} route={route} dups={dups} />}
         {tree.length > 0 && <PinnedSection tree={tree} route={route} dups={dups} />}
         {tree.length > 0 && <RecentSection tree={tree} route={route} dups={dups} filter={filter} />}
-        {tree.map(m => <MachineView key={m.name} m={m} route={route} onNew={onNew} entry={entries[m.name]} dups={dups} filter={filter} />)}
+        {tree.map(m => <MachineView key={m.name} m={m} activeSid={route.name === 'session' && route.machine === m.name ? route.sessionId : null} onNew={onNew} entry={entries[m.name]} dups={dups} filter={filter} now={now} />)}
         {!tree.length && <div className="row muted" style={{ padding: 12 }} data-testid="tree-connecting"><span className="wait-dot" /> connecting to the server…</div>}
         {tree.length > 0 && <button className="btn ghost sm add-machine" onClick={() => setAddDlg(true)} data-testid="add-machine"><Plus size={14} /> Add machine</button>}
       </div>
@@ -488,4 +517,4 @@ export function Sidebar({ route, onNew, onNavigate }: { route: Route; onNew: (ma
       <SessTip />
     </nav>
   );
-}
+});

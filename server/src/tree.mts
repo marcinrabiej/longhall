@@ -1,4 +1,5 @@
 // Tree for the panel: machines > directories (dirs.list + session cwd) > sub-projects > sessions. Pure function (tested).
+import { createHash } from 'node:crypto';
 
 export interface DirInfo {
   path: string; name: string; exists?: boolean; hasClaudeMd?: boolean; mcpServers?: { name: string; scope: string }[];
@@ -215,3 +216,44 @@ export function nestChildren(list: SessionNode[]): SessionNode[] {
 }
 
 export function stateRank(s: string) { return STATE_ORDER[s] ?? 5; }
+
+/**
+ * 0.26.23: the tree with the fields removed that change on nearly every agent poll without changing a session card:
+ * activity times (lastActivity, eventAt, the hook event name lastEvent), context counters, what background tasks are
+ * called and how long they run (the first task appearing or the last one ending still counts), the terminal draft, the machine's sessionsAt
+ * and its login check's time; sessions in a directory by id (their display order follows lastActivity). State, dialogs, requests, forms,
+ * names, pins and everything else a waiting card is built from stay.
+ */
+export function significantTree(machines: MachineNode[]): unknown {
+  return machines.map(m => ({
+    ...m, sessionsAt: undefined,
+    claudeAuth: m.claudeAuth && typeof m.claudeAuth === 'object' ? { ...m.claudeAuth, checkedAt: undefined, daysLeft: undefined } : m.claudeAuth,
+    dirs: m.dirs.map(d => ({
+      ...d,
+      sessions: [...d.sessions].sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0)).map(s => ({
+        ...s, lastActivity: undefined, eventAt: undefined, lastEvent: undefined, context: undefined,
+        // measured on a hub with 52 sessions: with only the fields above removed, two of three polls still "changed" -
+        // background task labels, the text typed into a terminal (draft), where the state was read from, and the
+        // working directory of a session that has its own group directory. A card shows none of them; whether any
+        // background task runs stays (the chip shows "working" for it), how many does not
+        draft: undefined, stateSource: undefined, relCwd: undefined, cwd: s.groupCwd ? undefined : s.cwd,
+        background: (s.background?.length ?? 0) > 0,
+      })),
+    })),
+  }));
+}
+
+const hash12 = (s: string) => createHash('sha256').update(s).digest('hex').slice(0, 12);
+
+/**
+ * 0.26.23: `<sig>-<full>` of the tree (see significantTree) and the serialized machines it was computed from. `full`
+ * leaves out only the machine's sessionsAt (the time of the agent's last list, new on every poll even when nothing in it
+ * changed - the hub's own change detection in emitMachine ignores it too); otherwise every tree would be "changed".
+ */
+export function treeVersion(machines: MachineNode[]): { json: string; sig: string; full: string; version: string } {
+  const json = JSON.stringify(machines);
+  const sig = hash12(JSON.stringify(significantTree(machines)));
+  // a key in JSON text is never inside a string value (quotes there are escaped)
+  const full = hash12(json.replace(/"sessionsAt":(?:-?\d+(?:\.\d+)?|null),?/g, ''));
+  return { json, sig, full, version: `${sig}-${full}` };
+}

@@ -72,6 +72,18 @@ public enum PanelProbe: Equatable {
     public var hubReachable: Bool { if case .hub = self { return true }; return false }
 }
 
+/// 0.26.25 (owner, 7.12: the panel "disconnected" three times a minute on a good network): a single look at the panel
+/// that fails or takes over 4 s while the tunnel script says "up" keeps the last good answer; the second one in a row
+/// counts. A busy ssh connection stalled requests for 2-8 s and the window covered and reloaded the panel each time.
+public enum PanelDebounce {
+    /// The probe to assess and the misses so far.
+    public static func effective(_ p: PanelProbe, previous: PanelProbe?, misses: Int, tunnelState: String?) -> (probe: PanelProbe, misses: Int) {
+        if p.hubReachable { return (p, 0) }
+        if let previous, previous.hubReachable, misses == 0, tunnelState == "up" { return (previous, 1) }
+        return (p, misses + 1)
+    }
+}
+
 /// The agent on its unix socket (JSON-RPC ping).
 public enum AgentProbe: Equatable {
     case ok

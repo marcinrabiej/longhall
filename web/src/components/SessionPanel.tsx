@@ -1,6 +1,6 @@
 import { SessionSkills } from './SessionSkills';
 import { MakeActiveJarl } from './CoordinatorChoice';
-import { ReactNode, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { ReactNode, createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { X, RotateCcw, Trash2, Square, MonitorDot, RefreshCw, Copy, Eraser, ChevronRight, ScrollText, MoreHorizontal, Hand, Play } from 'lucide-react';
 import { DecisionRelays } from './DecisionRelays';
 import { sessionTakeover } from '../sessionPresentation';
@@ -10,7 +10,7 @@ import { restartCodexThread, toast } from '../store';
 import { confirmDialog, Modal } from './Dialog';
 import { getTreeState, subscribeTree, isCollapsed, toggleNode } from '../treeState';
 import { confirmUnmanaged, clearSession } from './Composer';
-import { fmtTok, fmtUsd, fmtPct, homeShort, shortModel, MODE_LABEL, copy, ago, fmtTime, cls, plural } from '../util';
+import { fmtTok, fmtUsd, fmtPct, fmtWindowShare, homeShort, shortModel, MODE_LABEL, copy, ago, fmtTime, cls, plural } from '../util';
 import { Tip } from './Tip';
 import { href, replaceRoute } from '../router';
 import { isCodex, isAgy, codexOwner, tokTotal, SANDBOX_LABEL, AGY_MODE_LABEL } from '../codex';
@@ -35,6 +35,27 @@ export const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'];
 export const modelAlias = (m: string | null) => { if (!m) return ''; const x = m.toLowerCase(); return MODELS.find(a => x.includes(a)) || m; };
 
 /**
+ * 0.26.23: the panel's side reads (usage, plan limits, roles, session skills) wait until the conversation had its first
+ * paint - the first idle moment at least 400 ms after the session opened (at most about 2.4 s) - instead of starting
+ * together with the history. Once per session in this tab: closing and reopening the panel reads at once.
+ */
+const SideReady = createContext(true);
+const sideReadyFor = new Set<string>();
+function useSideReady(key: string): boolean {
+  const [ready, setReady] = useState(() => sideReadyFor.has(key));
+  useEffect(() => {
+    if (sideReadyFor.has(key)) { setReady(true); return; }
+    setReady(false);
+    const w = window as any;
+    let idle = 0;
+    const go = () => { sideReadyFor.add(key); setReady(true); };
+    const t = setTimeout(() => { if (w.requestIdleCallback) idle = w.requestIdleCallback(go, { timeout: 2000 }); else go(); }, 400);
+    return () => { clearTimeout(t); if (idle) w.cancelIdleCallback?.(idle); };
+  }, [key]);
+  return ready;
+}
+
+/**
  * 0.17.3: one usage block for every tool - four tiles (the details of each in its tooltip, no extra lines), the
  * refresh in the section header, then the account's plan limits of the tool's provider as the same compact bars.
  */
@@ -44,8 +65,9 @@ function useSessionUsage(machine: string, s: SessionNode) {
   const [loading, setLoading] = useState(false);
   const request = useRef(0);
   const load = () => { const id = ++request.current; setLoading(true); api(sessPath(machine, s.sessionId, '/usage')).then(r => { if (id === request.current) { setU(r); setErr(null); } }, e => { if (id === request.current) setErr(e.message); }).finally(() => { if (id === request.current) setLoading(false); }); };
-  useEffect(() => { setU(null); setErr(null); load(); return () => { request.current++; }; }, [machine, s.sessionId]); // eslint-disable-line
-  useEffect(() => { if (s.state !== 'working') return; const t = setInterval(load, 20000); return () => clearInterval(t); }, [s.state, machine, s.sessionId]); // eslint-disable-line
+  const ready = useContext(SideReady);
+  useEffect(() => { setU(null); setErr(null); if (ready) load(); return () => { request.current++; }; }, [machine, s.sessionId, ready]); // eslint-disable-line
+  useEffect(() => { if (s.state !== 'working' || !ready) return; const t = setInterval(load, 20000); return () => clearInterval(t); }, [s.state, machine, s.sessionId, ready]); // eslint-disable-line
   useEffect(() => { if (s.state === 'idle' && u) load(); }, [s.state]); // eslint-disable-line
   return { u, err, loading, load };
 }
@@ -53,6 +75,7 @@ function useSessionUsage(machine: string, s: SessionNode) {
 type TileDef = { k: string; v?: ReactNode; tip?: ReactNode; testId?: string };
 
 function UsageSection({ tiles, loading, err, onRefresh, provider, profile, children }: { tiles: TileDef[] | null; loading: boolean; err: string | null; onRefresh: () => void; provider: string; profile?: string | null; children?: ReactNode }) {
+  const ready = useContext(SideReady);
   const refresh = <button type="button" className="btn ghost icon sm psec-act" onClick={onRefresh} title="Refresh" aria-label="Refresh usage" data-testid="usage-refresh">{loading ? <span className="spinner" /> : <RefreshCw size={12} />}</button>;
   return (
     <Section id="usage" title="Usage" testId="usage" open action={refresh}>
@@ -64,7 +87,7 @@ function UsageSection({ tiles, loading, err, onRefresh, provider, profile, child
         </div>)}
       </div>}
       {children}
-      <ProviderLimits provider={provider} profile={profile} />
+      {ready && <ProviderLimits provider={provider} profile={profile} />}
     </Section>
   );
 }
@@ -119,22 +142,24 @@ function usageTiles(s: SessionNode, u: any): TileDef[] {
   const t = u.tokens;
   if (!t) return emptyTiles(usageKeys, 'No token counts in this session yet.');
   const keys = ['this session · week', 'this session · 5 h', 'LU total', 'USD'];
-  // 0.24.4: a session of an account profile: its own account's week and 5 h window, in LU (the % calibration is the owner's)
+  // 0.24.4: a session of an account profile: its own account's week and 5 h window; 0.28.5: as % of that account's week
+  // (calibrated from its own limit reading), in LU only while the account has no calibration
   const acct: string | null = u.profile || null;
+  const pctNote = acct ? (u.calibration ? ` % of the ${acct} account's week, calibrated from that account's limit reading (1% = ${fmtTok(u.calibration.luPerPercent)} LU).` : noPct(acct)) : '';
   const models = [...u.main.models.map((m: any) => ({ ...m, sub: false })), ...u.subagents.models.map((m: any) => ({ ...m, sub: true }))];
   return [
     { k: usageKeys[0], v: fmtTok(t.in + t.out + t.cr + t.cw5 + t.cw1h) },
     { k: usageKeys[1], v: fmtTok(t.out) }, { k: usageKeys[2], v: fmtTok(t.cr) },
     { k: keys[3], testId: 'usage-usd', v: <>{fmtUsd(u.usd)}{u.usdUnknown ? '*' : ''}</>, tip: <><div style={{ marginBottom: models.length > 1 ? 6 : 0 }}>API price list equivalent of these tokens, for information only ({plural(u.messages, 'API message')}){u.usdUnknown ? '; * a model without a price' : ''}.</div>
       {models.length > 1 && <table className="t tip-t"><thead><tr><th>Model</th><th className="num">LU</th><th className="num">USD</th></tr></thead><tbody>{models.map((m: any, i: number) => <tr key={i}><td>{shortModel(m.model)}{m.sub ? ' (subagents)' : ''}</td><td className="num">{fmtTok(m.lu)}</td><td className="num">{fmtUsd(m.usd)}</td></tr>)}</tbody></table>}</> },
-    { k: keys[0], testId: 'usage-week', v: u.week ? (acct ? `${fmtTok(u.week.lu)} LU` : fmtPct(u.week.pctWeekLu)) : '-', tip: <>This session in the current {acct ? <>limit week of the {acct} account</> : 'Max limit week'}{u.week ? <> (since the reset {fmtTime(u.week.since)}{u.weekEnd ? <> until {fmtTime(u.weekEnd)}</> : null})</> : null}: {u.week ? `${fmtTok(u.week.lu)} LU, ${plural(u.week.messages, 'API message')}` : 'no data'}.{acct ? NO_PCT : ''}</> },
-    { k: keys[1], testId: 'usage-5h', v: u.fiveHour ? (acct ? `${fmtTok(u.fiveHour.lu)} LU` : fmtPct(u.fiveHour.pctWeekLu)) : u.fiveHourPending ? <span className="spinner" /> : '-', tip: u.fiveHour ? <>This session in the current 5-hour window ({fmtTime(u.fiveHour.start)} - {fmtTime(u.fiveHour.end)}): {fmtTok(u.fiveHour.lu)} LU, {plural(u.fiveHour.messages, 'message')}.{acct ? NO_PCT : ' Shown as % of the weekly limit.'}</> : u.fiveHourPending ? 'The 5-hour window is being computed.' : acct ? `No 5-hour window of the ${acct} account is known now.` : 'No 5-hour window is running now - the next one starts with the first API message on any machine.' },
-    { k: keys[2], testId: 'usage-lifetime', v: fmtTok(u.lu), tip: <><div style={{ marginBottom: 6 }}>Limit units since the session started{acct ? '' : <> = {fmtPct(u.pctWeekLu)} of the weekly limit</>} (earlier weeks included){u.subagents.lu > 0 ? <>; subagents {fmtTok(u.subagents.lu)} LU</> : null}.</div>
+    { k: keys[0], testId: 'usage-week', v: fmtWindowShare(u.week), tip: <>This session in the current {acct ? <>limit week of the {acct} account</> : 'Max limit week'}{u.week ? <> (since the reset {fmtTime(u.week.since)}{u.weekEnd ? <> until {fmtTime(u.weekEnd)}</> : null})</> : null}: {u.week ? `${fmtTok(u.week.lu)} LU, ${plural(u.week.messages, 'API message')}` : 'no data'}.{pctNote}</> },
+    { k: keys[1], testId: 'usage-5h', v: u.fiveHour ? fmtWindowShare(u.fiveHour) : u.fiveHourPending ? <span className="spinner" /> : '-', tip: u.fiveHour ? <>This session in the current 5-hour window ({fmtTime(u.fiveHour.start)} - {fmtTime(u.fiveHour.end)}): {fmtTok(u.fiveHour.lu)} LU, {plural(u.fiveHour.messages, 'message')}.{acct ? pctNote : ' Shown as % of the weekly limit.'}</> : u.fiveHourPending ? 'The 5-hour window is being computed.' : acct ? `No 5-hour window of the ${acct} account is known now.` : 'No 5-hour window is running now - the next one starts with the first API message on any machine.' },
+    { k: keys[2], testId: 'usage-lifetime', v: fmtTok(u.lu), tip: <><div style={{ marginBottom: 6 }}>Limit units since the session started{u.pctWeekLu != null ? <> = {fmtPct(u.pctWeekLu)} of {acct ? <>the {acct} account's</> : 'the'} weekly limit</> : null} (earlier weeks included){u.subagents.lu > 0 ? <>; subagents {fmtTok(u.subagents.lu)} LU</> : null}.</div>
       <TokTable extra="LU" rows={[['input', fmtTok(u.tokens.in), fmtTok(u.luBy.input)], ['cache write', fmtTok((u.tokens.cw5 || 0) + (u.tokens.cw1h || 0)), fmtTok(u.luBy.cacheWrite)], ['cache read', fmtTok(u.tokens.cr), fmtTok(u.luBy.cacheRead)], ['output', fmtTok(u.tokens.out), fmtTok(u.luBy.output)], ['of which thinking', fmtTok(u.tokens.think), undefined, true]]} /></> },
   ];
 }
 
-const NO_PCT = ' Limit % is calibrated for the machine owner\'s account only, so it is shown in LU.';
+const noPct = (acct: string) => ` The ${acct} account has no calibration yet (it needs a weekly limit reading of at least 5%), so this is shown in LU.`;
 
 function Usage({ machine, s }: { machine: string; s: SessionNode }) {
   const { u, err, loading, load } = useSessionUsage(machine, s);
@@ -370,7 +395,9 @@ export function useSessionSettings(machine: string, s: SessionNode, curModel: st
 function SessionRoleSettings({ machine, s }: { machine: string; s: SessionNode }) {
   const codex = isCodex(s);
   const editable = s.managed && !s.adopted && s.writable && !s.stale && s.state !== 'restarting' && s.state !== 'ended' && (!isAgy(s) || agentHas(s, 'agy-role')) && (!codex || agentHas(s, 'codex-role'));
-  const { roles, loading, error } = useRoles(editable ? machine : null);
+  const ready = useContext(SideReady);
+  const { roles, loading: rolesLoading, error } = useRoles(editable && ready ? machine : null);
+  const loading = rolesLoading || (editable && !ready);
   const style = useNameStyle();
   const [value, setValue] = useState(s.role || '');
   const [busy, setBusy] = useState(false);
@@ -407,6 +434,7 @@ function SessionRoleSettings({ machine, s }: { machine: string; s: SessionNode }
 
 export function SessionPanel({ node, s, onClose }: { node: MachineNode; s: SessionNode; onClose: () => void }) {
   const machine = node.name;
+  const sideReady = useSideReady(`${machine}/${s.sessionId}`);
   // the "persistent" model (recipe / start flags), not the last turn's model (in plan mode Claude Code plans on Sonnet)
   const baseModel = s.configuredModel || s.model;
   const roleText = sessionRoleName(s, useNameStyle()).text;
@@ -526,9 +554,11 @@ export function SessionPanel({ node, s, onClose }: { node: MachineNode; s: Sessi
         {/* model / effort / mode are changed with the dropdown chips in the session header (0.14.1) */}
         {last && <div className="result muted" data-testid="set-result">{last}</div>}
       </div>}
+      <SideReady.Provider value={sideReady}>
       <SessionRoleSettings key={`${machine}/${s.sessionId}`} machine={machine} s={s} />
       <Usage key={machine + s.sessionId} machine={machine} s={s} />
-      {node.info?.features?.includes('session-skills') && <Section id="skills" title="Session skills" testId="session-skills"><SessionSkills machine={machine} sessionId={s.sessionId} /></Section>}
+      {node.info?.features?.includes('session-skills') && <Section id="skills" title="Session skills" testId="session-skills">{sideReady && <SessionSkills machine={machine} sessionId={s.sessionId} />}</Section>}
+      </SideReady.Provider>
       <Section id="relays" title="Decision relays" testId="decision-relays-sec"><DecisionRelays machine={machine} sessionId={s.sessionId} bare /></Section>
       <Section id="info" title="Info">
         <div className="kv">

@@ -11,12 +11,17 @@
 // block cannot be written. Each refusal is a per-place item of the plan, never an exception. A place Longhall owns that
 // changed on disk is drift: left as it is unless the deploy says overwriteDrift. Removal takes only owned, unchanged
 // entries, with a backup of every real directory and of the exclude file in the deploy's backups/<time>/projects/.
+// 0.27.0: library agents (DesiredLibraryProject.agents) are real files <dir>/<file> per tool (.claude/agents/<n>.md,
+// .codex/agents/<n>.toml, .agents/agents/<n>.md), rendered by the hub; recorded with kind "agent" and the sha256 of
+// what was written (contentHash), with the same guards, exclude lines, drift and removal rules as the skill copies.
 import { accessSync, constants, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { homeShort, nowIso, expandHomeWith } from './util.mjs';
+import { homeShort, nowIso, expandHomeWith, sha256 } from './util.mjs';
 import { readDirFiles, writeDirFiles, atomicWrite, readText } from './fsops.mjs';
-import { filesHash, DesiredLibraryProject, DesiredLibrarySkill, ProjectSkillDir, PROJECT_DIR_CLAUDE, PROJECT_DIR_AGENTS, TreeFile, LOADED_ONCE_NOTE } from './model.mjs';
+import { filesHash, DesiredLibraryProject, DesiredLibrarySkill, DesiredLibraryAgent, ProjectSkillDir, PROJECT_DIR_CLAUDE, PROJECT_DIR_AGENTS, TreeFile, LOADED_ONCE_NOTE, AGENT_LOADED_ONCE_NOTE } from './model.mjs';
+import { agentFileName, projectAgentDir, type ProjectAgentDir } from './agentfmt.mjs';
+import { isToolId } from './toolmeta.mjs';
 import { remoteIdSync } from '../repos.mjs';
 import type { NodeCtx } from './inventory.mjs';
 import type { Change, Tool } from './node.mjs';
@@ -43,6 +48,7 @@ export const REASONS = {
   unchanged: 'linked and up to date',
   write: 'written by Longhall',
   refresh: 'the library skill changed',
+  refreshAgent: 'the library agent changed',
   unbound: 'no binding delivers it here any more',
   alreadyGone: 'already gone from the checkout',
   rootGone: 'the checkout or worktree is gone',
@@ -51,9 +57,16 @@ export const REASONS = {
 
 /** A place held back as loaded once where the checkout has an entry Longhall does not own (a folder, link or file). */
 export const heldForeignNote = (what: 'folder' | 'link' | 'file') => `a ${what} with this name already exists in the checkout and is not managed by Longhall: sessions there see this skill twice`;
+/** 0.27.0: the same for an agent file. */
+export const heldForeignAgentNote = (what: 'folder' | 'link' | 'file') => `a ${what} with this name already exists in the checkout and is not managed by Longhall: sessions there see this agent twice`;
 
 export type PlaceState = 'create' | 'update' | 'remove' | 'none' | 'conflict' | 'drift' | 'skipped';
-export interface OwnedEntry { hash: string; section: string; kind: 'link' | 'copy'; at: string }
+/**
+ * One entry Longhall wrote into a checkout. Skills: kind link (.claude/skills/<n>) or copy (.agents/skills/<n>), keyed
+ * by `<dir>/<name>`. 0.27.0 agents: kind "agent", keyed by `<dir>/<file>` (.claude/agents/<n>.md, .codex/agents/<n>.toml,
+ * .agents/agents/<n>.md), `hash` = the library hash, `contentHash` = sha256 of the file Longhall wrote, `tool`.
+ */
+export interface OwnedEntry { hash: string; section: string; kind: 'link' | 'copy' | 'agent'; at: string; contentHash?: string; tool?: string }
 export type Ownership = Record<string, Record<string, OwnedEntry>>;
 
 export const ownershipPath = (ctx: NodeCtx) => join(ctx.stateDir, 'armory', OWNERSHIP_FILE);
@@ -70,10 +83,25 @@ export function readOwnership(ctx: NodeCtx): Ownership | null {
     for (const [root, es] of Object.entries<any>(j)) {
       if (!es || typeof es !== 'object') continue;
       out[root] = {};
-      for (const [rel, e] of Object.entries<any>(es)) if (e && (e.kind === 'link' || e.kind === 'copy') && typeof e.hash === 'string') out[root][rel] = { hash: e.hash, section: String(e.section || ''), kind: e.kind, at: String(e.at || '') };
+      for (const [rel, e] of Object.entries<any>(es)) {
+        if (e && (e.kind === 'link' || e.kind === 'copy') && typeof e.hash === 'string') out[root][rel] = { hash: e.hash, section: String(e.section || ''), kind: e.kind, at: String(e.at || '') };
+        else if (e && e.kind === 'agent' && typeof e.hash === 'string' && typeof e.contentHash === 'string' && isToolId(e.tool) && agentRel(rel, e.tool)) out[root][rel] = { hash: e.hash, section: String(e.section || ''), kind: 'agent', at: String(e.at || ''), contentHash: e.contentHash, tool: e.tool };
+      }
     }
     return out;
   } catch { return null; }
+}
+
+/** 0.27.0: an agent entry's key `<dir>/<file>` for its tool: the agent name, null when it is not one. */
+export function agentRel(rel: string, tool: string): string | null {
+  if (!isToolId(tool)) return null;
+  const dir = projectAgentDir(tool);
+  if (!rel.startsWith(dir + '/')) return null;
+  const file = rel.slice(dir.length + 1);
+  const ext = agentFileName(tool, '');
+  if (!file.endsWith(ext)) return null;
+  const name = file.slice(0, -ext.length);
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) && agentFileName(tool, name) === file ? name : null;
 }
 
 function writeOwnership(ctx: NodeCtx, o: Ownership) {
@@ -121,7 +149,7 @@ function worktreesOf(main: string): string[] {
 }
 
 /** Paths git tracks under one skills folder of a work tree (null = git could not answer). */
-function trackedUnder(root: string, dir: ProjectSkillDir): string[] | null {
+function trackedUnder(root: string, dir: ProjectSkillDir | ProjectAgentDir): string[] | null {
   const r = gitSync(root, ['ls-files', '-z', '--cached', '--', dir]);
   if (r.code !== 0) return null;
   return r.stdout.split('\0').filter(Boolean);
@@ -129,7 +157,7 @@ function trackedUnder(root: string, dir: ProjectSkillDir): string[] | null {
 const isTracked = (list: string[], rel: string) => list.some(p => p === rel || p.startsWith(rel + '/'));
 
 /** A skills folder Longhall may write into: neither it nor its parent is a link or a file. null = fine. */
-function folderProblem(root: string, dir: ProjectSkillDir, hs: (p: string) => string): { reason: string; note: string } | null {
+function folderProblem(root: string, dir: ProjectSkillDir | ProjectAgentDir, hs: (p: string) => string): { reason: string; note: string } | null {
   for (const part of [dir.split('/')[0], dir]) {
     const p = join(root, part);
     let st;
@@ -209,11 +237,13 @@ interface Place {
   root: string;
   /** "main" or the worktree path as shown */
   label: string;
-  dir: ProjectSkillDir;
+  dir: ProjectSkillDir | ProjectAgentDir;
   name: string;
   rel: string;
   abs: string;
-  kind: 'link' | 'copy';
+  kind: 'link' | 'copy' | 'agent';
+  /** 0.27.0: an agent place: the file in `dir` and what Longhall writes there (held places: content '') */
+  agent: { file: string; content: string; contentHash: string } | null;
   tool: Tool;
   section: string;
   hash: string;
@@ -251,6 +281,9 @@ export interface LibPlan {
 }
 
 export const placeKey = (project: string, rel: string, label: string) => `project:${project}|${rel}|${label}`;
+/** The ownership record of a place as Longhall writes it now (agents: with contentHash and tool). */
+const entryOf = (pl: { hash: string; section: string; tool: string; agent: { contentHash: string } | null }, kind: OwnedEntry['kind']): OwnedEntry =>
+  kind === 'agent' ? { hash: pl.hash, section: pl.section, kind, at: nowIso(), contentHash: pl.agent!.contentHash, tool: pl.tool } : { hash: pl.hash, section: pl.section, kind, at: nowIso() };
 const safeRel = (s: string) => s.replace(/^~\//, '').replace(/^\//, '').replace(/[^A-Za-z0-9._-]+/g, '__');
 
 /** The plan of the project step: one change per place, the backups and the writes (in order: exclude, files, records). */
@@ -268,15 +301,20 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
       if (!p.only(key)) continue;
       changes.push({ item: key, kind: PLACE_KIND, path: e.path || '', action: 'skip', state: 'conflict', reason: REASONS.ownership, conflicts: [REASONS.ownership], notes: [] });
     }
+    for (const e of p.want) for (const a of e.agents || []) {
+      const key = placeKey(e.project, `${a.dir}/${a.file}`, 'main');
+      if (!p.only(key)) continue;
+      changes.push({ item: key, kind: PLACE_KIND, tool: a.tool as Tool, path: e.path || '', action: 'skip', state: 'conflict', reason: REASONS.ownership, conflicts: [REASONS.ownership], notes: [] });
+    }
     return { changes, notes, backup: [], run: null };
   }
   const own: Ownership = JSON.parse(JSON.stringify(own0));
   const places: Place[] = [];
-  const mk = (x: Omit<Place, 'key' | 'rel' | 'abs' | 'change' | 'notes' | 'replace' | 'reason' | 'act'> & { reason?: string | null; notes?: string[]; act?: Place['act']; replace?: boolean }): Place => {
-    const rel = `${x.dir}/${x.name}`;
+  const mk = (x: Omit<Place, 'key' | 'rel' | 'abs' | 'change' | 'notes' | 'replace' | 'reason' | 'act' | 'agent'> & { reason?: string | null; notes?: string[]; act?: Place['act']; replace?: boolean; agent?: Place['agent'] }): Place => {
+    const rel = `${x.dir}/${x.agent ? x.agent.file : x.name}`;
     const key = placeKey(x.project, rel, x.label);
     const abs = join(x.root, rel);
-    const pl: Place = { ...x, key, rel, abs, reason: x.reason ?? null, notes: x.notes || [], act: x.act || 'none', replace: !!x.replace, change: null as any };
+    const pl: Place = { ...x, agent: x.agent || null, key, rel, abs, reason: x.reason ?? null, notes: x.notes || [], act: x.act || 'none', replace: !!x.replace, change: null as any };
     return pl;
   };
   const toolFor = (dir: ProjectSkillDir, tools: string[]): Tool => dir === PROJECT_DIR_CLAUDE ? 'claude' : ((tools.filter(t => t !== 'claude').find(t => p.enrolled(t as Tool)) || tools.find(t => t !== 'claude') || 'codex') as Tool);
@@ -288,7 +326,7 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
   const info = new Map<string, { top: string; common: string } | null>();
   const infoOf = (root: string) => { if (!info.has(root)) info.set(root, gitInfo(root)); return info.get(root)!; };
   const trackCache = new Map<string, string[] | null>();
-  const tracked = (root: string, dir: ProjectSkillDir) => { const k = `${root}\0${dir}`; if (!trackCache.has(k)) trackCache.set(k, trackedUnder(root, dir)); return trackCache.get(k)!; };
+  const tracked = (root: string, dir: ProjectSkillDir | ProjectAgentDir) => { const k = `${root}\0${dir}`; if (!trackCache.has(k)) trackCache.set(k, trackedUnder(root, dir)); return trackCache.get(k)!; };
   const handled = new Set<string>(); // root\0rel decided by a wanted or held place
   const keepProjects = new Set(p.want.filter(e => e.path === null).map(e => e.project));
 
@@ -296,6 +334,18 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
   for (const e of p.want) {
     if (e.path === null) continue;
     const all = [...e.skills.map(s => ({ s, held: null as null | { state: 'skipped' | 'conflict'; reason: string; dir: ProjectSkillDir; tools: string[] } })), ...(e.held || []).map(h => ({ s: { name: h.name, section: h.section, armory: h.section, hash: '', files: [], tools: h.tools } as DesiredLibrarySkill, held: h }))];
+    // 0.27.0: agents (one file per tool) and the agent places the hub holds back
+    const allAgents: { a: DesiredLibraryAgent; held: null | { state: 'skipped' | 'conflict'; reason: string } }[] = [];
+    for (const a of e.agents || []) {
+      if (!isToolId(a?.tool) || a.dir !== projectAgentDir(a.tool) || agentRel(`${a.dir}/${a.file}`, a.tool) !== a.name || typeof a.content !== 'string') { notes.push(`project ${e.project}: agent ${JSON.stringify(a?.name)} for ${JSON.stringify(a?.tool)} is not a valid agent place - skipped`); continue; }
+      allAgents.push({ a: { ...a, contentHash: sha256(a.content) }, held: null });
+    }
+    for (const h of e.heldAgents || []) {
+      if (!isToolId(h?.tool) || h.dir !== projectAgentDir(h.tool) || !agentRel(`${h.dir}/${agentFileName(h.tool, h.name)}`, h.tool)) continue;
+      allAgents.push({ a: { name: h.name, section: h.section, hash: '', tool: h.tool, dir: h.dir, file: agentFileName(h.tool, h.name), content: '', contentHash: '' }, held: { state: h.state, reason: h.reason } });
+    }
+    const agentPlace = (a: DesiredLibraryAgent, root: string, label: string, rec: OwnedEntry | null, common: string | null, x: Partial<Place> = {}) =>
+      mk({ project: e.project, root, label, dir: a.dir, name: a.name, kind: 'agent', tool: a.tool as Tool, section: a.section, hash: a.hash, files: null, state: 'none', rec, common, agent: { file: a.file, content: a.content, contentHash: a.contentHash }, ...x });
     // the checkout: a git work tree top inside the home directory
     let main: string | null = null, why: string | null = null;
     const abs = expandHomeWith(ctx.home, e.path);
@@ -314,6 +364,10 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
       if (r0) for (const rel of Object.keys(own[r0] || {})) handled.add(`${r0}\0${rel}`);
       for (const { s, held } of all) for (const dir of held ? [held.dir] : dirsOf(s.tools)) {
         const pl = mk({ project: e.project, root: abs, label: 'main', dir, name: s.name, kind: dir === PROJECT_DIR_CLAUDE ? 'link' : 'copy', tool: toolFor(dir, s.tools), section: s.section, hash: s.hash, files: null, state: 'conflict', reason: REASONS.notGit, notes: [why!], rec: null, common: null });
+        if (p.only(pl.key)) places.push(pl);
+      }
+      for (const { a } of allAgents) {
+        const pl = agentPlace(a, abs, 'main', null, null, { state: 'conflict', reason: REASONS.notGit, notes: [why!] });
         if (p.only(pl.key)) places.push(pl);
       }
       continue;
@@ -344,6 +398,25 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
           wantedPlace(pl);
         }
       }
+      for (const { a, held } of allAgents) {
+        const rel = `${a.dir}/${a.file}`;
+        const rec = own[root]?.[rel]?.kind === 'agent' ? own[root][rel] : null;
+        const pl = agentPlace(a, root, label, rec, gi?.common || null);
+        handled.add(`${root}\0${pl.rel}`);
+        if (!p.only(pl.key)) continue;
+        places.push(pl);
+        if (held?.state === 'conflict') { pl.state = 'conflict'; pl.reason = held.reason; pl.notes.push(rec ? 'Longhall wrote it before: it stays as it is' : 'nothing is written'); continue; }
+        if (held?.state === 'skipped') {
+          if (!rec) {
+            pl.state = 'skipped'; pl.reason = held.reason;
+            if (held.reason === AGENT_LOADED_ONCE_NOTE) { const cur = currentAgent(pl); if (cur.type !== 'missing') pl.notes.push(heldForeignAgentNote(cur.type === 'dir' ? 'folder' : cur.type === 'link' ? 'link' : 'file')); }
+            continue;
+          }
+          removalOf(pl, held.reason);
+          continue;
+        }
+        wantedAgent(pl);
+      }
     }
   }
 
@@ -352,13 +425,14 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
   for (const [root, entries] of Object.entries(own)) {
     for (const [rel, rec] of Object.entries(entries)) {
       if (handled.has(`${root}\0${rel}`)) continue;
-      const dir = (rel.startsWith(PROJECT_DIR_CLAUDE + '/') ? PROJECT_DIR_CLAUDE : PROJECT_DIR_AGENTS) as ProjectSkillDir;
-      const name = rel.slice(dir.length + 1);
+      const isAgent = rec.kind === 'agent';
+      const dir = (isAgent ? dirname(rel) : rel.startsWith(PROJECT_DIR_CLAUDE + '/') ? PROJECT_DIR_CLAUDE : PROJECT_DIR_AGENTS) as ProjectSkillDir | ProjectAgentDir;
+      const name = isAgent ? agentRel(rel, rec.tool!)! : rel.slice(dir.length + 1);
       const exists = real(root) === root && statSync(root).isDirectory();
       const pid = exists ? remoteIdSync(root) || 'unknown' : 'unknown';
       if (exists && keepProjects.has(pid)) { if (!kept.has(pid)) { kept.add(pid); notes.push(`project ${pid}: ${REASONS.keep}`); } continue; }
       const isMain = exists && (() => { try { return lstatSync(join(root, '.git')).isDirectory(); } catch { return false; } })();
-      const pl = mk({ project: pid, root, label: isMain ? 'main' : hs(root), dir, name, kind: rec.kind, tool: toolFor(dir, ['codex', 'antigravity']), section: rec.section, hash: rec.hash, files: null, state: 'none', rec, common: exists ? infoOf(root)?.common || null : null });
+      const pl = mk({ project: pid, root, label: isMain ? 'main' : hs(root), dir, name, kind: rec.kind, tool: isAgent ? rec.tool as Tool : toolFor(dir as ProjectSkillDir, ['codex', 'antigravity']), section: rec.section, hash: rec.hash, files: null, state: 'none', rec, common: exists ? infoOf(root)?.common || null : null, ...(isAgent ? { agent: { file: basename(rel), content: '', contentHash: '' } } : {}) });
       if (!p.only(pl.key)) continue;
       places.push(pl);
       if (!exists) { pl.state = 'remove'; pl.reason = REASONS.rootGone; pl.act = 'forget'; pl.notes.push(`${hs(root)} is gone: Longhall forgets what it wrote there`); continue; }
@@ -419,6 +493,34 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
     drift(pl, REASONS.driftCopy, cur.type === 'link' ? `${hs(pl.abs)} is now a link` : `${hs(pl.abs)} was edited after Longhall wrote it`);
   }
 
+  /** 0.27.0: what is at an agent place now: missing, a file (with its sha256), a link or a folder */
+  function currentAgent(pl: Place): { type: 'missing' } | { type: 'file'; hash: string } | { type: 'link' } | { type: 'dir' } {
+    let st;
+    try { st = lstatSync(pl.abs); } catch { return { type: 'missing' }; }
+    if (st.isSymbolicLink()) return { type: 'link' };
+    if (st.isDirectory()) return { type: 'dir' };
+    const t = readText(pl.abs);
+    return t === null ? { type: 'dir' } : { type: 'file', hash: sha256(t) };
+  }
+
+  /** 0.27.0: an agent file the hub wants at this place: create, update an unchanged owned file, or report drift */
+  function wantedAgent(pl: Place) {
+    if (!p.enrolled(pl.tool)) pl.notes.push(`${REASONS.notEnrolled} - deploy skips it until it is enrolled`);
+    if (refused(pl)) return;
+    const cur = currentAgent(pl);
+    const want = pl.agent!.contentHash;
+    if (!pl.rec) {
+      if (cur.type !== 'missing') { pl.state = 'conflict'; pl.reason = REASONS.foreign; pl.notes.push(`${hs(pl.abs)} exists and Longhall did not write it: adopt it into the library or remove it first`); return; }
+      pl.state = 'create'; pl.reason = REASONS.write; pl.act = 'write'; return;
+    }
+    if (cur.type === 'missing') { pl.state = 'create'; pl.reason = REASONS.write; pl.act = 'write'; pl.notes.push(`${REASONS.driftGone}: Longhall writes it again`); return; }
+    if (cur.type === 'file') {
+      if (cur.hash === want) { pl.state = 'none'; pl.reason = REASONS.unchanged; if (pl.rec.hash !== pl.hash || pl.rec.section !== pl.section || pl.rec.contentHash !== want) pl.act = 'record'; return; }
+      if (cur.hash === pl.rec.contentHash) { pl.state = 'update'; pl.reason = REASONS.refreshAgent; pl.act = 'write'; return; }
+    }
+    drift(pl, REASONS.driftCopy, cur.type === 'file' ? `${hs(pl.abs)} was edited after Longhall wrote it` : `${hs(pl.abs)} is no longer a file`);
+  }
+
   function drift(pl: Place, reason: string, note: string) {
     if (p.overwriteDrift) { pl.state = 'update'; pl.reason = reason; pl.act = 'write'; pl.replace = true; pl.notes.push(`${note} - overwritten with the library (a backup copy is kept)`); return; }
     pl.state = 'drift'; pl.reason = reason; pl.notes.push(`${note}: it stays as it is - overwrite it with the library, or remove it by hand`);
@@ -428,9 +530,16 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
     const rec = pl.rec!;
     pl.kind = rec.kind;
     if (refused(pl)) return;
-    const cur = current(pl);
-    if (cur.type === 'missing') { pl.state = 'remove'; pl.reason = REASONS.alreadyGone; pl.act = 'forget'; return; }
-    const same = rec.kind === 'link' ? cur.type === 'link' && cur.to === libTarget(rec.section, pl.name) : cur.type === 'dir' && cur.hash === rec.hash;
+    let same: boolean;
+    if (rec.kind === 'agent') {
+      const ca = currentAgent(pl);
+      if (ca.type === 'missing') { pl.state = 'remove'; pl.reason = REASONS.alreadyGone; pl.act = 'forget'; return; }
+      same = ca.type === 'file' && ca.hash === rec.contentHash;
+    } else {
+      const cur = current(pl);
+      if (cur.type === 'missing') { pl.state = 'remove'; pl.reason = REASONS.alreadyGone; pl.act = 'forget'; return; }
+      same = rec.kind === 'link' ? cur.type === 'link' && cur.to === libTarget(rec.section, pl.name) : cur.type === 'dir' && cur.hash === rec.hash;
+    }
     if (!same && !p.overwriteDrift) { pl.state = 'drift'; pl.reason = rec.kind === 'link' ? REASONS.driftLink : REASONS.driftCopy; pl.notes.push(`${why}, but it changed in the checkout after Longhall wrote it: it stays as it is (Longhall keeps it excluded from git) - remove it by hand, or overwrite to remove it`); return; }
     if (!p.enrolled(pl.tool)) pl.notes.push(`${REASONS.notEnrolled} - deploy skips it until it is enrolled`);
     pl.state = 'remove'; pl.reason = why; pl.act = 'remove';
@@ -453,7 +562,7 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
   // changes for the preview
   for (const pl of places) {
     const action: Change['action'] = pl.state === 'create' ? 'create' : pl.state === 'update' ? 'update' : pl.state === 'remove' ? (pl.act === 'forget' ? 'unmanage' : 'delete') : pl.state === 'none' ? 'none' : 'skip';
-    const c: Change = { item: pl.key, kind: PLACE_KIND, tool: pl.tool, path: hs(pl.abs), action, state: pl.state, reason: pl.reason, notes: pl.notes, place: { project: pl.project, dir: pl.dir, name: pl.name, worktree: pl.label, section: pl.section, kind: pl.kind } };
+    const c: Change = { item: pl.key, kind: PLACE_KIND, tool: pl.tool, path: hs(pl.abs), action, state: pl.state, reason: pl.reason, notes: pl.notes, place: { project: pl.project, dir: pl.dir, name: pl.name, worktree: pl.label, section: pl.section, kind: pl.kind, ...(pl.agent ? { tool: pl.tool, file: pl.agent.file } : {}) } };
     if (pl.state === 'conflict') c.conflicts = [pl.reason || 'conflict'];
     if (pl.state === 'drift') c.drift = [pl.reason || 'drift'];
     if (pl.state === 'skipped') c.notes = [pl.reason || '', ...pl.notes].filter(Boolean);
@@ -466,8 +575,10 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
   for (const pl of places) {
     if (!(pl.act === 'remove' || (pl.act === 'write' && (pl.state === 'update' || pl.replace)))) continue;
     // only a real folder holds content; a link (Longhall's own, or a drifted one) points to content that stays
-    let realDir = false;
-    try { const st = lstatSync(pl.abs); realDir = st.isDirectory() && !st.isSymbolicLink(); } catch {}
+    let realDir = false, realFile = false;
+    try { const st = lstatSync(pl.abs); realDir = st.isDirectory() && !st.isSymbolicLink(); realFile = st.isFile(); } catch {}
+    // 0.27.0: an agent place holds one real file
+    if (pl.kind === 'agent') { if (realFile) backup.push({ src: pl.abs, rel: `projects/${safeRel(hs(pl.root))}/${safeRel(pl.dir)}/${pl.agent!.file}` }); continue; }
     if (!realDir) continue;
     backup.push({ src: pl.abs, rel: `projects/${safeRel(hs(pl.root))}/${pl.dir === PROJECT_DIR_CLAUDE ? 'claude' : 'agents'}/${pl.name}` });
   }
@@ -481,10 +592,30 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
     // forgetting a gone checkout touches no file: never held back by enrollment
     const allowed = (pl: Place) => pl.act === 'forget' || p.enrolled(pl.tool);
     const after: Ownership = JSON.parse(JSON.stringify(own));
-    const set = (pl: Place, kind: 'link' | 'copy') => { (after[pl.root] ||= {})[pl.rel] = { hash: pl.hash, section: pl.section, kind, at: nowIso() }; };
+    const set = (pl: Place, kind: 'link' | 'copy' | 'agent') => { (after[pl.root] ||= {})[pl.rel] = entryOf(pl, kind); };
     const unset = (pl: Place) => { if (after[pl.root]) { delete after[pl.root][pl.rel]; if (!Object.keys(after[pl.root]).length) delete after[pl.root]; } };
     const fail = (pl: Place, reason: string, note: string) => { pl.state = 'conflict'; pl.reason = reason; pl.act = 'none'; Object.assign(pl.change, { action: 'skip', state: 'conflict', reason, conflicts: [reason], notes: [...pl.notes, note] }); };
     const doing = active.filter(allowed);
+    /** 0.27.0: the write or removal of one agent file (after the guards were checked again) */
+    function agentStep(pl: Place) {
+      const cur = currentAgent(pl);
+      // what changed since the plan is drift, never overwritten without overwriteDrift
+      if (pl.rec && !p.overwriteDrift) {
+        const owned = cur.type === 'file' && cur.hash === pl.rec.contentHash;
+        const done = pl.act === 'write' && cur.type === 'file' && cur.hash === pl.agent!.contentHash;
+        if (!owned && !done && cur.type !== 'missing') { fail(pl, REASONS.driftCopy, 'changed while Longhall was writing - left as it is'); Object.assign(pl.change, { state: 'drift', drift: [pl.change.reason], conflicts: undefined }); return; }
+      }
+      if (pl.act === 'remove') {
+        if (cur.type === 'dir') rmSync(pl.abs, { recursive: true, force: true }); else if (cur.type !== 'missing') unlinkSync(pl.abs);
+        unset(pl);
+        return;
+      }
+      if (!pl.rec && cur.type !== 'missing') { fail(pl, REASONS.foreign, `${hs(pl.abs)} appeared while Longhall was writing`); unset(pl); return; }
+      if (cur.type === 'dir') rmSync(pl.abs, { recursive: true, force: true }); else if (cur.type === 'link') unlinkSync(pl.abs);
+      mkdirSync(dirname(pl.abs), { recursive: true });
+      atomicWrite(pl.abs, pl.agent!.content);
+      set(pl, 'agent');
+    }
     // a) Longhall's copies of the library skills the links point to (and the copies are written from)
     const copies = new Map<string, DesiredLibrarySkill>();
     for (const e of p.want) for (const s of e.skills) copies.set(`${s.section}/${s.name}`, s);
@@ -523,7 +654,7 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
     }
     // c) records of new places first (a crash leaves a record of a missing path: the next deploy writes it again)
     const pre: Ownership = JSON.parse(JSON.stringify(own));
-    for (const pl of doing) if (pl.act === 'write' && !pl.rec && pl.state === 'create') (pre[pl.root] ||= {})[pl.rel] = { hash: pl.hash, section: pl.section, kind: pl.kind, at: nowIso() };
+    for (const pl of doing) if (pl.act === 'write' && !pl.rec && pl.state === 'create') (pre[pl.root] ||= {})[pl.rel] = entryOf(pl, pl.kind);
     writeOwnership(ctx, pre);
     // d) the files
     for (const pl of doing) {
@@ -534,6 +665,7 @@ export function planLibraryProjects(p: LibPlanInput): LibPlan {
         if (pl.act === 'refresh') { set(pl, 'link'); continue; }
         // re-check right before touching the checkout
         if (refusedNow(pl)) { if (!pl.rec) unset(pl); continue; }
+        if (pl.kind === 'agent') { agentStep(pl); continue; }
         const cur = current(pl);
         // content re-checked too: what changed since the plan is drift, never overwritten without overwriteDrift
         if (pl.rec && !p.overwriteDrift) {
@@ -646,13 +778,14 @@ export function libraryDrift(ctx: NodeCtx): { item: string; kind: string; path: 
     try { isMain = lstatSync(join(root, '.git')).isDirectory(); } catch {}
     for (const [rel, r] of Object.entries(es)) {
       const abs = join(root, rel);
-      const name = rel.split('/').pop()!;
+      const isAgent = r.kind === 'agent';
+      const name = isAgent ? agentRel(rel, r.tool!)! : rel.split('/').pop()!;
       let st;
       try { st = lstatSync(abs); } catch { st = null; }
-      const detail = { project: pid, section: r.section, name, kind: r.kind, worktree: isMain ? 'main' : hs(root) };
+      const detail = { project: pid, section: r.section, name, kind: r.kind, worktree: isMain ? 'main' : hs(root), ...(isAgent ? { tool: r.tool, dir: dirname(rel), file: basename(rel) } : {}) };
       const item = placeKey(pid, rel, isMain ? 'main' : hs(root));
       if (!st) { out.push({ item, kind: PLACE_KIND, path: hs(abs), state: 'deleted', detail }); continue; }
-      const ok = r.kind === 'link' ? st.isSymbolicLink() && (() => { try { return readlinkSync(abs) === libraryCopyDir(ctx, r.section, name); } catch { return false; } })() : st.isDirectory() && !st.isSymbolicLink() && filesHash(readDirFiles(abs)) === r.hash;
+      const ok = isAgent ? st.isFile() && (() => { const t = readText(abs); return t !== null && sha256(t) === r.contentHash; })() : r.kind === 'link' ? st.isSymbolicLink() && (() => { try { return readlinkSync(abs) === libraryCopyDir(ctx, r.section, name); } catch { return false; } })() : st.isDirectory() && !st.isSymbolicLink() && filesHash(readDirFiles(abs)) === r.hash;
       if (!ok) out.push({ item, kind: PLACE_KIND, path: hs(abs), state: 'modified', detail });
     }
   }
@@ -680,8 +813,23 @@ export function libraryWorktree(ctx: NodeCtx, repo: string, worktree: string): s
     const hs = (x: string) => homeShort(homeReal, homeShort(ctx.home, x));
     const ex = excludeWritable(gi.common);
     if (!ex.ok) { notes.push(`library skills not added to the worktree: ${REASONS.exclude} (${ex.why})`); return notes; }
-    const todo: { rel: string; r: OwnedEntry }[] = [];
+    const todo: { rel: string; r: OwnedEntry; content?: string }[] = [];
     for (const [rel, r] of Object.entries(entries)) {
+      if (r.kind === 'agent') {
+        // 0.27.0: an agent file is copied from the checkout while it is what Longhall wrote there
+        const what = `library agent ${rel} not added to the worktree`;
+        const fp = folderProblem(wt, dirname(rel) as ProjectAgentDir, hs);
+        if (fp) { notes.push(`${what}: ${fp.reason}`); continue; }
+        const t = trackedUnder(wt, dirname(rel) as ProjectAgentDir);
+        if (t === null || isTracked(t, rel)) { notes.push(`${what}: ${t === null ? REASONS.notGit : REASONS.tracked}`); continue; }
+        let exists = false;
+        try { lstatSync(join(wt, rel)); exists = true; } catch {}
+        if (exists) { notes.push(`${what}: ${REASONS.foreign}`); continue; }
+        const content = readText(join(main, rel));
+        if (content === null || sha256(content) !== r.contentHash) { notes.push(`${what}: the checkout's file is not the one Longhall wrote - the next deploy adds it`); continue; }
+        todo.push({ rel, r, content });
+        continue;
+      }
       const dir = (rel.startsWith(PROJECT_DIR_CLAUDE + '/') ? PROJECT_DIR_CLAUDE : PROJECT_DIR_AGENTS) as ProjectSkillDir;
       const name = rel.slice(dir.length + 1);
       const abs = join(wt, rel);
@@ -708,18 +856,19 @@ export function libraryWorktree(ctx: NodeCtx, repo: string, worktree: string): s
     after[wt] ||= {};
     for (const x of todo) after[wt][x.rel] = { ...x.r, at: nowIso() };
     writeOwnership(ctx, after);
-    for (const { rel, r } of todo) {
+    for (const { rel, r, content } of todo) {
       const abs = join(wt, rel);
       const name = rel.split('/').pop()!;
       try {
         mkdirSync(dirname(abs), { recursive: true });
-        if (r.kind === 'link') symlinkSync(libraryCopyDir(ctx, r.section, name), abs, 'dir');
+        if (r.kind === 'agent') atomicWrite(abs, content!);
+        else if (r.kind === 'link') symlinkSync(libraryCopyDir(ctx, r.section, name), abs, 'dir');
         else writeDirFiles(abs, readDirFiles(libraryCopyDir(ctx, r.section, name)));
-      } catch (e: any) { delete after[wt][rel]; notes.push(`library skill ${rel} not added to the worktree: ${e?.message || e}`); }
+      } catch (e: any) { delete after[wt][rel]; notes.push(`library ${r.kind === 'agent' ? 'agent' : 'skill'} ${rel} not added to the worktree: ${e?.message || e}`); }
     }
     writeOwnership(ctx, after);
     const n = Object.keys(after[wt] || {}).length;
-    if (n) notes.push(`library skills: ${n} added to the worktree (as in the checkout)`);
+    if (n) notes.push(`library ${Object.values(after[wt]).every(x => x.kind === 'agent') ? 'agents' : 'skills'}: ${n} added to the worktree (as in the checkout)`);
   } catch (e: any) { notes.push(`library skills not added to the worktree: ${e?.message || e}`); }
   return notes;
 }

@@ -614,6 +614,9 @@ export function parseBackground(screen: string): BackgroundTask[] {
     if (!m) continue;
     if (m[2] === 'main' && !m[3]) { sawMain = true; continue; }
     let rest = m[3] || '';
+    // 0.27.4: an agent stopped or finished in the selector stays listed for a while ("stopped · 29s · ↓ 36.9k tokens")
+    // until Claude Code clears it; it no longer works in the background
+    if (/(?:^|\s)(?:stopped|completed|failed|killed|cancell?ed|done)\s+·/i.test(rest)) continue;
     let elapsed: string | null = null, tokens: string | null = null;
     const t = BG_TAIL.exec('  ' + rest);
     if (t) { elapsed = t[1].replace(/\s+/g, ' ').trim(); tokens = t[2] ? t[2].replace(/\s+/g, ' ') : null; rest = ('  ' + rest).slice(0, t.index).trim(); }

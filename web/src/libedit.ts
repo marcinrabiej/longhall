@@ -3,11 +3,11 @@
 // chips of a project cell (B3 link places, B4 repository places), the pending list mapped to rows and to the deploy
 // drawer, the import / connect / prepare / accept previews and bodies, and the SKILL.md editor payload. No React, no
 // fetch: unit tests in web/test/libedit.test.ts (`node --test` runs it as it is, hence the .ts import).
-import { isSourceNote, readableNote, refsToSkill, repoRefsToSkill, type Binding, type Copy, type GridCell, type GridRow, type LibraryData, type LibRole, type ProjectPlace, type RoleSkillTarget } from './library.ts';
+import { isSourceNote, readableNote, refsToSkill, repoRefsToSkill, type Binding, type Copy, type GridCell, type GridRow, type ItemKind, type LibraryData, type LibRole, type ProjectAgent, type ProjectPlace, type RoleSkillTarget } from './library.ts';
 
 export type Tool = 'claude' | 'codex' | 'antigravity';
 export type Mode = 'link' | 'repo';
-export interface ItemRef { section: string; kind: 'skill' | 'role'; name: string }
+export interface ItemRef { section: string; kind: ItemKind; name: string }
 export type OpTarget = { type: 'all' } | { type: 'project'; project: string; mode?: Mode };
 export type BindingOp =
   | { op: 'set'; item: ItemRef; target: OpTarget; machine: string; on: boolean }
@@ -45,7 +45,7 @@ export const bindingsBody = (lib: Pick<LibraryData, 'bindingsFile'>, ops: Bindin
 
 // ---------- WHERE IT GOES ops ----------
 
-export const itemRef = (section: string, kind: 'skill' | 'role', name: string): ItemRef => ({ section, kind, name });
+export const itemRef = (section: string, kind: ItemKind, name: string): ItemRef => ({ section, kind, name });
 
 /** The target of a grid row as an op target (directories rows come from team mappings and are not edited here). */
 export function rowTarget(row: Pick<GridRow, 'type' | 'project'>): OpTarget | null {
@@ -75,6 +75,13 @@ export const MODE_TEXT: Record<Mode, { label: string; chip: string; line: string
   repo: { label: 'Copy in repository', chip: 'in repo', line: 'Real files in .claude/skills, committed to the repository, so people without Longhall get them through git. A library change becomes a branch to merge; Longhall never pushes.' },
 };
 
+/** 0.27.0: the same modes for an agent: single files per tool instead of a skill folder. */
+export const AGENT_MODE_TEXT: Record<Mode, { label: string; chip: string; line: string }> = {
+  link: { label: 'Local link', chip: 'local link', line: 'Longhall writes the agent file for each tool into the checkout on each machine and keeps it out of git. A deploy updates it at once, also in worktrees.' },
+  repo: { label: 'Copy in repository', chip: 'in repo', line: 'Real files in .claude/agents, .codex/agents and .agents/agents, committed to the repository, so people without Longhall get them through git. A library change becomes a branch to merge; Longhall never pushes.' },
+};
+export const modeText = (kind: ItemKind) => kind === 'agent' ? AGENT_MODE_TEXT : MODE_TEXT;
+
 /** Mode of a project row from its records: one mode, or "mixed" when the records differ. */
 export function rowMode(lib: Pick<LibraryData, 'bindings'>, ids: string[]): Mode | 'mixed' | null {
   const modes = [...new Set(lib.bindings.filter(b => ids.includes(b.id) && b.target.type === 'project').map(b => ((b.target as { mode?: Mode }).mode) || 'link'))];
@@ -102,9 +109,15 @@ export function placeChip(r: Pick<ProjectPlace, 'state' | 'reason' | 'node' | 'p
   return { state: r.state, label: r.state, tone: PLACE_TONE[r.state] ?? '', reason: r.reason, loud: LOUD.has(r.state), node: r.node, project: r.project, mode: r.mode || 'link' };
 }
 
+/**
+ * 0.27.0: a place row belongs to an agent or to a skill (or role) of the same name: an agent's places are only the rows
+ * of kind "agent", a skill's places never are (a skill and an agent may share a name in one section).
+ */
+const ofKind = (p: Pick<ProjectPlace, 'kind'>, kind: ItemKind = 'skill') => (p.kind === 'agent') === (kind === 'agent');
+
 /** The place rows of one item for one project (and machine). */
-export function placesOf(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string, project: string, node?: string): ProjectPlace[] {
-  return (lib.projectPlaces || []).filter(p => p.section === section && p.name === name && p.project === project && (!node || p.node === node));
+export function placesOf(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string, project: string, node?: string, kind: ItemKind = 'skill'): ProjectPlace[] {
+  return (lib.projectPlaces || []).filter(p => p.section === section && p.name === name && p.project === project && (!node || p.node === node) && ofKind(p, kind));
 }
 
 export interface CellModel {
@@ -121,15 +134,15 @@ export interface CellModel {
  * mapping) is never edited here.
  */
 export function cellModel(lib: Pick<LibraryData, 'projectPlaces'>, item: ItemRef, row: Pick<GridRow, 'type' | 'project' | 'label'>, machine: string, cell: GridCell, canEdit: boolean): CellModel {
-  const chips = row.type === 'project' && row.project ? placesOf(lib, item.section, item.name, row.project, machine).map(placeChip) : [];
+  const chips = row.type === 'project' && row.project ? placesOf(lib, item.section, item.name, row.project, machine, item.kind).map(placeChip) : [];
   const state = cell.bound ? 'bound' : cell.covered ? 'covered' : 'none';
   const words = [cell.bound ? 'ticked' : cell.covered ? 'covered by All projects' : 'not ticked', ...(cell.bound && cell.covered && !chips.length ? ['covered by All projects'] : []), ...chips.map(c => c.label)];
   return { checked: cell.bound, editable: canEdit && row.type !== 'directories', covered: cell.covered, chips, state, label: `${row.label} on ${machine}: ${words.join(', ')}` };
 }
 
 /** Place states whose reason must be readable without hovering: one line each, under the grid. */
-export function loudPlaces(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string): { key: string; text: string; tone: Tone }[] {
-  return (lib.projectPlaces || []).filter(p => p.section === section && p.name === name && LOUD.has(p.state)).map(p => ({
+export function loudPlaces(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string, kind: ItemKind = 'skill'): { key: string; text: string; tone: Tone }[] {
+  return (lib.projectPlaces || []).filter(p => p.section === section && p.name === name && ofKind(p, kind) && LOUD.has(p.state)).map(p => ({
     key: `${p.binding}|${p.node}`, tone: PLACE_TONE[p.state] ?? '',
     text: `${p.projectName || p.project.split('/').pop()} on ${p.node}: ${p.state}${p.reason ? ` (${p.reason})` : ''}`,
   }));
@@ -142,10 +155,10 @@ const LOADED_ONCE_TEXT = 'Already delivered through All projects on that machine
  * `notes` (or its one-line `note`), each folder's `notes`, a folder reason or a "loaded once" reason that says more than the usual line, and the
  * repository's `notes`. Loud states already get their reason as a line (loudPlaces), so it is not repeated here.
  */
-export function placeNotes(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string): { key: string; text: string }[] {
+export function placeNotes(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string, kind: ItemKind = 'skill'): { key: string; text: string }[] {
   const out: { key: string; text: string }[] = [];
   for (const p of lib.projectPlaces || []) {
-    if (p.section !== section || p.name !== name) continue;
+    if (p.section !== section || p.name !== name || !ofKind(p, kind)) continue;
     const said = new Set([LOADED_ONCE_TEXT, LOUD.has(p.state) ? p.reason : null].filter(Boolean) as string[]);
     const notes: string[] = [];
     const add = (x: string | null | undefined) => { const t = (x || '').trim(); if (t && !said.has(t) && !notes.includes(t)) notes.push(t); };
@@ -179,12 +192,12 @@ export interface ToolSwitchModel { id: string; label: string; on: boolean; disab
  * One switch per tool: on when a binding delivers it. Locked: bindings.json is not the source, nothing is bound yet,
  * longhall.json leaves the tool out (only while it is off), or it is the last tool on (the hub refuses that).
  */
-export function toolSwitchModels(switches: { id: string; label: string; on: boolean; machines: string[] }[], allowed: string[] | null, hasBindings: boolean, canEdit = true): ToolSwitchModel[] {
+export function toolSwitchModels(switches: { id: string; label: string; on: boolean; machines: string[] }[], allowed: string[] | null, hasBindings: boolean, canEdit = true, noun = 'skill'): ToolSwitchModel[] {
   const onCount = switches.filter(t => t.on).length;
   return switches.map(t => {
     const excluded = !!allowed && !allowed.includes(t.id) && !t.on;
     const last = t.on && onCount === 1;
-    const why = excluded ? `longhall.json of this skill leaves ${t.label} out` : !hasBindings ? 'Tick a machine in WHERE IT GOES first'
+    const why = excluded ? `longhall.json of this ${noun} leaves ${t.label} out` : !hasBindings ? 'Tick a machine in WHERE IT GOES first'
       : last ? `${t.label} is the only tool: untick the machines instead` : t.on ? `Delivered on ${t.machines.join(', ')}` : 'Not delivered';
     return { id: t.id, label: t.label, on: t.on, disabled: !canEdit || excluded || !hasBindings || last, why };
   });
@@ -193,8 +206,8 @@ export function toolSwitchModels(switches: { id: string; label: string; on: bool
 // ---------- repository places (B4) ----------
 
 /** Repository places of an item (mode repo), with what can be done on each: prepare a branch, accept the repo copy. */
-export function repoPlaces(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string) {
-  return (lib.projectPlaces || []).filter(p => p.section === section && p.name === name && p.mode === 'repo').map(p => ({
+export function repoPlaces(lib: Pick<LibraryData, 'projectPlaces'>, section: string, name: string, kind: ItemKind = 'skill') {
+  return (lib.projectPlaces || []).filter(p => p.section === section && p.name === name && p.mode === 'repo' && ofKind(p, kind)).map(p => ({
     key: `${p.binding}|${p.node}`, row: p, chip: placeChip(p),
     canPrepare: ['library newer', 'not in repo', 'changed in repo'].includes(p.state),
     canAccept: p.state === 'changed in repo' || (p.state === 'not in repo' && /accept it into the library/.test(p.reason || '')),
@@ -205,24 +218,29 @@ export function repoPlaces(lib: Pick<LibraryData, 'projectPlaces'>, section: str
 
 /** Body of POST /api/armory/library/repo/prepare; the confirm sends the branch name the preview returned, so the branch
  * created is the one the user saw (the agent picks a new name on every call without it). */
-export const prepareBody = (project: string, machine: string, skills: string[], confirm = false, branch?: string | null) =>
-  ({ project, machine, skills, ...(confirm && branch ? { branch } : {}), ...(confirm ? { confirm: true } : {}) });
-export const acceptBody = (project: string, machine: string, section: string, name: string, from: 'worktree' | 'default', confirm = false) => ({ project, machine, name, section, from, ...(confirm ? { confirm: true } : {}) });
+export const prepareBody = (project: string, machine: string, skills: string[], confirm = false, branch?: string | null, kind: ItemKind = 'skill') =>
+  ({ project, machine, ...(kind === 'agent' ? { kind: 'agent', agents: skills } : { skills }), ...(confirm && branch ? { branch } : {}), ...(confirm ? { confirm: true } : {}) });
+export const acceptBody = (project: string, machine: string, section: string, name: string, from: 'worktree' | 'default', confirm = false, kind: ItemKind = 'skill') =>
+  ({ project, machine, name, section, from, ...(kind === 'agent' ? { kind: 'agent' } : {}), ...(confirm ? { confirm: true } : {}) });
 
 export interface PreparePreview {
   project: string; projectName: string | null; machine: string; path: string; dryRun: boolean; refused: string | null; detail: string | null;
   branch: string | null; worktree: string | null; base: string | null; baseCommit: string | null;
   skills: { name: string; section: string; hash: string; files: number; change: string; added: string[]; removed: string[]; changed: string[] }[];
+  /** 0.27.0: the same list for an agent prepare (kind "agent") */
+  agents?: PreparePreview['skills'];
   written: boolean; commit?: string; pushed?: boolean; files?: string[]; instruction?: string;
 }
 const CHANGE_WORD: Record<string, string> = { add: 'added to the repository', update: 'updated', marker: 'marker only (the files are the same)', none: 'no change' };
 export function prepareModel(p: PreparePreview) {
+  const items = p.skills?.length ? p.skills : p.agents || [];
   return {
     where: `${p.projectName || p.project} on ${p.machine} (${p.path})`,
     branch: p.branch, worktree: p.worktree, base: p.base ? `${p.base}${p.baseCommit ? ` (${shortHash(p.baseCommit)})` : ''}` : null,
-    skills: (p.skills || []).map(s => ({ name: s.name, text: `${s.name} (${s.section}): ${CHANGE_WORD[s.change] || s.change}`, files: diffText(s) })),
+    // an agent prepare lists files as paths and may carry no added / removed / changed lists
+    skills: items.map(s => ({ name: s.name, text: `${s.name} (${s.section}): ${CHANGE_WORD[s.change] || s.change || "to be written"}`, files: s.added || s.removed || s.changed ? diffText({ added: s.added || [], removed: s.removed || [], changed: s.changed || [] }) : '' })),
     refused: p.refused ? `${p.refused}${p.detail ? `: ${p.detail}` : ''}` : null,
-    canConfirm: !p.refused && (p.skills || []).some(s => s.change !== 'none'),
+    canConfirm: !p.refused && items.some(s => s.change !== 'none'),
     commit: p.commit || null, instruction: p.instruction || null, files: p.files || [],
   };
 }
@@ -231,12 +249,12 @@ export interface AcceptPreview {
   project: string; projectName: string | null; machine: string; name: string; section: string; from: 'worktree' | 'default'; path: string;
   base: string | null; hash: string; libraryHash: string; same: boolean; added: string[]; removed: string[]; changed: string[]; written: boolean; commit: any; paths?: string[];
 }
-export function acceptModel(a: AcceptPreview) {
+export function acceptModel(a: AcceptPreview, noun = 'skill') {
   const where = a.from === 'default' ? (a.base || 'the default branch') : 'the working tree';
   return {
     title: `Accept ${a.name} from ${a.projectName || a.project} into ${a.section}`,
     from: `${where} of ${a.path} on ${a.machine}`,
-    same: a.same, diff: a.same ? 'The repository copy is the same as the library: nothing to accept.' : `From the library skill to the repository copy: ${diffText(a)}.`,
+    same: a.same, diff: a.same ? 'The repository copy is the same as the library: nothing to accept.' : `From the library ${noun} to the repository copy: ${diffText(a)}.`,
     canConfirm: !a.same,
   };
 }
@@ -329,7 +347,8 @@ export function copyDiffUrl(section: string, name: string, c: Pick<Copy, 'projec
 }
 
 /** "Take this version into the library": the import route from the project folder, replacing the library skill. */
-export function copyTakeBody(section: string, name: string, c: Pick<Copy, 'projectId' | 'node' | 'dir'>, confirm = false) {
+export function copyTakeBody(section: string, name: string, c: Pick<Copy, 'projectId' | 'node' | 'dir'>, confirm = false, kind: 'skill' | 'agent' = 'skill') {
+  if (kind === 'agent') return { kind: 'agent', from: { type: 'project', project: c.projectId, machine: c.node, name }, section, replace: true, ...(confirm ? { confirm: true } : {}) };
   return { from: { type: 'project', project: c.projectId, machine: c.node, dir: c.dir, name }, section, replace: true, ...(confirm ? { confirm: true } : {}) };
 }
 
@@ -455,8 +474,8 @@ export interface Pending {
   nodes: PendingNode[]; branches: PendingBranch[]; notes: string[]; source: 'bindings' | 'mappings'; blocked: string | null;
 }
 
-/** The library row key the pending list uses: "skill:<section>/<name>" / "role:<section>/<name>". */
-export const libKey = (section: string, kind: 'skill' | 'role', name: string) => `${kind}:${section}/${name}`;
+/** The library row key the pending list uses: "skill:<section>/<name>" / "role:<section>/<name>" / "agent:<section>/<name>" (the hub's libraryKeyOf). */
+export const libKey = (section: string, kind: ItemKind, name: string) => `${kind}:${section}/${name}`;
 /** The dot list: library rows with changes waiting for deploy (null = no pending data, no dots or chips). */
 export const pendingKeys = (p: Pending | null): Set<string> | null => p ? new Set(p.keys.map(k => k.key)) : null;
 
@@ -475,10 +494,12 @@ export function itemLabel(i: Pick<PendingItem, 'item' | 'kind' | 'tool' | 'actio
     const it = i.item;
     let m: RegExpMatchArray | null;
     if ((m = it.match(/^(codex-|antigravity-)?skill:(.+)$/))) return `skill ${m[2]} (${toolName(m[1] ? m[1].slice(0, -1) : 'claude')})`;
+    if ((m = it.match(/^(codex-|antigravity-)?agent:(.+)$/))) return `agent ${m[2]} (${toolName(m[1] ? m[1].slice(0, -1) : 'claude')})`;
     if ((m = it.match(/^dir:roles\/(.+)$/))) return `role ${m[1]}`;
     if ((m = it.match(/^dir:guards\/(.+)$/))) return `guard ${m[1]}`;
     if ((m = it.match(/^dir:marketplaces\/(.+)$/))) return `team plugin ${m[1]}`;
     if ((m = it.match(/^mcp:([^:]+):(.+)$/))) return `MCP server ${m[2]} (${toolName(m[1])})`;
+    if ((m = it.match(/^project:([^|]+)\|((?:\.claude|\.codex|\.agents)\/agents)\/([^/|]+)\|(.+)$/))) return `agent ${m[3].replace(/\.(md|toml)$/, '')} in ${m[1].split('/').pop()} (${m[2]}${m[4] !== 'main' ? `, worktree ${m[4]}` : ''})`;
     if ((m = it.match(/^project:([^|]+)\|([^|]+)\/([^/|]+)\|(.+)$/))) return `skill ${m[3]} in ${m[1].split('/').pop()} (${m[2]}${m[4] !== 'main' ? `, worktree ${m[4]}` : ''})`;
     if (it === 'claudeMd') return 'rules file of Claude Code';
     if (it === 'codexMd') return 'rules file of Codex';
@@ -558,21 +579,22 @@ export const emptyImportForm = (kind: ImportForm['kind'] = 'project'): ImportFor
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** The body of POST /api/armory/library/import from the popover's form, or the reason it cannot be sent yet. */
-export function importBody(f: ImportForm, section: string, opts: { confirm?: boolean; replace?: boolean } = {}): { body: any } | { error: string } {
+export function importBody(f: ImportForm, section: string, opts: { confirm?: boolean; replace?: boolean; kind?: 'skill' | 'agent' } = {}): { body: any } | { error: string } {
+  const agent = opts.kind === 'agent', noun = agent ? 'an agent' : 'a skill';
   let from: ImportSource;
   if (f.kind === 'git') {
     const url = f.url.trim();
     if (!url) return { error: 'Enter the repository URL (https or ssh).' };
     from = { type: 'git', url, ...(f.ref.trim() ? { ref: f.ref.trim() } : {}), ...(f.path.trim() ? { path: f.path.trim().replace(/^\/+|\/+$/g, '') } : {}) };
   } else {
-    if (!f.pick) return { error: f.kind === 'project' ? 'Pick a skill in a project folder.' : 'Pick a skill on a machine.' };
+    if (!f.pick) return { error: f.kind === 'project' ? `Pick ${noun} in a project folder.` : `Pick ${noun} on a machine.` };
     let p: any;
-    try { p = JSON.parse(f.pick); } catch { return { error: 'Pick the skill again.' }; }
-    from = f.kind === 'project' ? { type: 'project', project: p.project, machine: p.machine, dir: p.dir, name: p.name } : { type: 'node', machine: p.machine, tool: p.tool, name: p.name };
+    try { p = JSON.parse(f.pick); } catch { return { error: `Pick the ${agent ? 'agent' : 'skill'} again.` }; }
+    from = f.kind === 'project' ? { type: 'project', project: p.project, machine: p.machine, ...(p.dir ? { dir: p.dir } : {}), name: p.name } : { type: 'node', machine: p.machine, tool: p.tool, name: p.name };
   }
   const name = f.name.trim();
   if (name && !NAME_RE.test(name)) return { error: 'The name in the library: letters, digits, dot, dash and underscore.' };
-  return { body: { from, section, ...(name ? { name } : {}), ...(opts.replace ? { replace: true } : {}), ...(opts.confirm ? { confirm: true } : {}) } };
+  return { body: { ...(agent ? { kind: 'agent' } : {}), from, section, ...(name ? { name } : {}), ...(opts.replace ? { replace: true } : {}), ...(opts.confirm ? { confirm: true } : {}) } };
 }
 
 /** Skills in project folders that can be imported: one choice per (project, machine, folder), links left out. */
@@ -611,9 +633,9 @@ export function diffText(d: { added: string[]; removed: string[]; changed: strin
 }
 
 /** The import preview as the popover shows it, and whether (and how) it can be confirmed. */
-export function importPreviewModel(p: ImportPreview, replace: boolean) {
+export function importPreviewModel(p: ImportPreview, replace: boolean, noun = 'skill') {
   const files = (p.files || []).map(f => ({ path: f.path, size: bytesText(f.size), binary: f.encoding === 'base64' }));
-  const existing = !p.exists ? null : p.same ? `${p.section} has the same ${p.name} already: importing changes nothing but the record of where it came from.` : `${p.section} has a different ${p.name}: ${diffText(p.diff)} (from the library skill to this one).`;
+  const existing = !p.exists ? null : p.same ? `${p.section} has the same ${p.name} already: importing changes nothing but the record of where it came from.` : `${p.section} has a different ${p.name}: ${diffText(p.diff)} (from the library ${noun} to this one).`;
   const needsReplace = p.exists && !p.same;
   const blocked = (!!p.refused && !(needsReplace && replace)) || (needsReplace && !replace);
   return {
@@ -628,8 +650,8 @@ export interface ConnectPreview {
   binding: { op: any; result: { result: string; summary: string } | null; record: Binding | null };
   bindingsHash?: string; hash?: string; refused: string | null; next: string | null; library?: LibraryData;
 }
-export function connectPreviewModel(c: ConnectPreview, replace: boolean) {
-  const imp = importPreviewModel(c.import, replace);
+export function connectPreviewModel(c: ConnectPreview, replace: boolean, noun = 'skill') {
+  const imp = importPreviewModel(c.import, replace, noun);
   const rec = c.binding?.record;
   const binding = rec ? `${rec.item.section}/${rec.item.name} -> ${(rec.target as any).project} (${MODE_TEXT[((rec.target as any).mode as Mode) || 'repo'].chip}) on ${rec.machines.join(', ')}, ${rec.tools.map(toolName).join(', ')}` : c.binding?.result?.summary || null;
   const refused = c.refused || imp.refused;
@@ -637,9 +659,9 @@ export function connectPreviewModel(c: ConnectPreview, replace: boolean) {
 }
 
 /** Body of POST /api/armory/library/connect. */
-export function connectBody(lib: Pick<LibraryData, 'bindingsFile'>, f: { project: string; machine: string; name: string; section: string; as?: string }, opts: { confirm?: boolean; replace?: boolean } = {}) {
+export function connectBody(lib: Pick<LibraryData, 'bindingsFile'>, f: { project: string; machine: string; name: string; section: string; as?: string }, opts: { confirm?: boolean; replace?: boolean; kind?: 'skill' | 'agent' } = {}) {
   const as = (f.as || '').trim();
-  return { project: f.project, machine: f.machine, name: f.name, section: f.section, ...(as && as !== f.name ? { as } : {}), expectHash: bindingsHash(lib), ...(opts.replace ? { replace: true } : {}), ...(opts.confirm ? { confirm: true } : {}) };
+  return { ...(opts.kind === 'agent' ? { kind: 'agent' } : {}), project: f.project, machine: f.machine, name: f.name, section: f.section, ...(as && as !== f.name ? { as } : {}), expectHash: bindingsHash(lib), ...(opts.replace ? { replace: true } : {}), ...(opts.confirm ? { confirm: true } : {}) };
 }
 
 /** Machines a project-only skill can be connected from: copies in .claude/skills that are real folders. */
@@ -678,3 +700,73 @@ export const STALE_TEXT = 'Changed elsewhere, reloaded. Make the change again if
 /** Codes of the old screens' refusals once bindings.json is the source. */
 export const OLD_SCREEN_REFUSALS = new Set(['USE_BINDINGS', 'BOUND']);
 export const ASSIGNED_IN_LIBRARY = 'Assigned in Library: bindings.json decides which machine gets which skill and role.';
+
+// ---------- agents (0.27.0) ----------
+
+/** Project agents that can be imported (GET /api/armory/library/project-agents): one choice per project, machine and agent. */
+export function projectAgentImportChoices(agents: ProjectAgent[], projectLabel: (id: string) => string = id => id.split('/').filter(Boolean).pop() || id): { value: string; label: string }[] {
+  return agents.flatMap(a => [...new Set(a.copies.map(c => c.machine))].map(machine => ({
+    value: JSON.stringify({ project: a.project, machine, name: a.name }),
+    label: `${a.name} · ${projectLabel(a.project)} on ${machine} (.claude/agents)`,
+  })));
+}
+
+/** Machines a project agent can be connected from (the machines whose checkout holds .claude/agents/<name>.md). */
+export const agentConnectMachines = (a: Pick<ProjectAgent, 'copies'>) => [...new Set(a.copies.map(c => c.machine))];
+
+export const AGENT_FILE = 'AGENT.md';
+export type RenderedAgent = { file: string; content: string; dir?: string; projectDir?: string; contentHash?: string } | { error: string };
+/** GET /api/armory/library/agent?section&name */
+export interface AgentRead {
+  section: string; name: string; files: SkillFile[]; hash: string; meta: any; errors: string[];
+  rendered: Partial<Record<string, RenderedAgent>>;
+  description?: string | null; metaError?: string | null;
+}
+
+/** The two files of the agent editor: AGENT.md and longhall.json (an empty longhall.json when the agent has none). */
+export function agentEditorFiles(read: Pick<AgentRead, 'files'>): { path: string; text: string; exists: boolean; why: string }[] {
+  const f = (p: string) => read.files.find(x => x.path === p);
+  const text = (x: SkillFile | undefined) => !x ? '' : x.encoding === 'utf8' ? x.content : '';
+  return [
+    { path: AGENT_FILE, text: text(f(AGENT_FILE)), exists: !!f(AGENT_FILE), why: 'The Claude Code subagent file: frontmatter name, description, tools, model; the body is the prompt.' },
+    { path: META_FILE, text: text(f(META_FILE)), exists: !!f(META_FILE), why: 'Armory-side settings, never delivered: tools.only / tools.except, codex.model, codex.model_reasoning_effort, antigravity.model, antigravity.tools.' },
+  ];
+}
+
+/** Paths of the agent editor whose draft differs from the read version (a new longhall.json counts once it has text). */
+export function agentChangedPaths(read: Pick<AgentRead, 'files'> | null, drafts: Record<string, string>): string[] {
+  if (!read) return [];
+  return agentEditorFiles(read).filter(f => f.path in drafts && drafts[f.path] !== f.text && (f.exists || drafts[f.path].trim() !== '')).map(f => f.path);
+}
+
+/** longhall.json as typed: null = fine (or empty), else the reason it cannot be saved. */
+export function agentMetaError(text: string): string | null {
+  if (!text.trim()) return null;
+  try { const v = JSON.parse(text); return v && typeof v === 'object' && !Array.isArray(v) ? null : 'longhall.json must be a JSON object'; }
+  catch (e: any) { return `longhall.json is not valid JSON: ${e.message}`; }
+}
+
+/**
+ * POST /api/armory/library/agent body: AGENT.md (draft or as read) and longhall.json only when it was changed or added
+ * (left out, the hub keeps the one it has, as for skills), with the hash of the read.
+ */
+export function agentSaveBody(read: AgentRead, drafts: Record<string, string>) {
+  const ed = agentEditorFiles(read);
+  const md = ed[0], meta = ed[1];
+  const files: { path: string; content: string }[] = [{ path: AGENT_FILE, content: AGENT_FILE in drafts ? drafts[AGENT_FILE] : md.text }];
+  if (agentChangedPaths(read, drafts).includes(META_FILE)) files.push({ path: META_FILE, content: drafts[META_FILE] });
+  return { section: read.section, name: read.name, expectHash: read.hash, files };
+}
+
+/** "How each tool sees it": one row per tool with the file it gets, or why it gets none. */
+export function renderedRows(read: Pick<AgentRead, 'rendered'> | null, tools: { id: string; label: string }[]): { tool: string; label: string; file: string | null; where: string | null; content: string | null; error: string | null }[] {
+  const list = tools.length ? tools : Object.entries(TOOL_LABELS).map(([id, label]) => ({ id, label }));
+  return list.map(t => {
+    const r = read?.rendered?.[t.id];
+    if (!r) return { tool: t.id, label: t.label, file: null, where: null, content: null, error: read ? 'The hub did not render it for this tool.' : null };
+    if ('error' in r) return { tool: t.id, label: t.label, file: null, where: null, content: null, error: r.error };
+    // where the file goes: ~/<user folder> for All projects, <checkout>/<project folder> for a project
+    const where = [r.dir ? `~/${r.dir}/${r.file}` : null, r.projectDir ? `${r.projectDir}/${r.file}` : null].filter(Boolean).join(', ') || null;
+    return { tool: t.id, label: t.label, file: r.file, where, content: r.content, error: null };
+  });
+}

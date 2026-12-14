@@ -28,3 +28,25 @@ test('cache keeps the last 20 sessions', () => {
   assert.equal(getSnap('m/4'), null); assert.ok(getSnap('m/5')); assert.ok(getSnap('m/24'));
   clearSnaps();
 });
+
+test('0.26.23: a prefetched session is brought up to date with new entries only, and not more often than every 20 s', async () => {
+  clearSnaps();
+  const calls: string[] = [];
+  const load = async (k: string, after?: number) => { calls.push(`${k}:${after ?? 'page'}`); return after ? { entries: [{ line: after + 2 } as any], totalLines: after + 2 } : { entries: [{ line: 5 } as any, { line: 6 } as any], totalLines: 6 }; };
+  const T = Date.parse('2026-12-07T10:00:00Z');
+  await prefetch(['m/a'], () => 'a1', load, T);
+  assert.deepEqual(calls, ['m/a:page']);
+  const list = [{ key: 'm/a', activity: 'a2', hot: true }];
+  assert.deepEqual(prefetchPlan(list, 6, T + 5000), [], 'fetched a moment ago');
+  assert.deepEqual(prefetchPlan(list, 6, T + 20_000), ['m/a']);
+  await prefetch(['m/a'], () => 'a2', load, T + 20_000);
+  assert.deepEqual(calls, ['m/a:page', 'm/a:6']);
+  assert.deepEqual(getSnap('m/a')!.latest.map(e => e.line), [5, 6, 8]);
+  assert.equal(getSnap('m/a')!.activity, 'a2');
+  // an answer that cannot be trusted (a transcript that restarted) is replaced by the last page
+  const restart = async (k: string, after?: number) => { calls.push(`${k}:${after ?? 'page'}`); return after ? { entries: [], totalLines: 2 } : { entries: [{ line: 1 } as any, { line: 2 } as any], totalLines: 2 }; };
+  await prefetch(['m/a'], () => 'a3', restart, T + 60_000);
+  assert.deepEqual(calls.slice(-2), ['m/a:8', 'm/a:page']);
+  assert.deepEqual(getSnap('m/a')!.latest.map(e => e.line), [1, 2]);
+  clearSnaps();
+});
