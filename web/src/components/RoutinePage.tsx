@@ -8,7 +8,7 @@ import { ArrowLeft, Ban, CalendarClock, FileText, Gauge, History, Menu, Pause, P
 import { api } from '../api';
 import { onEvent, toast, useStore } from '../store';
 import { go, href } from '../router';
-import type { RoutineDetail, RoutineRun, RoutinePrompt, RoutineSession, RoutineStep, PlanLimitsView } from '../types';
+import type { RoutineDetail, RoutineRun, RoutinePrompt, RoutineSession, RoutineStep, RoutineDeliverRecord, PlanLimitsView } from '../types';
 import { cls, fmtPct, fmtTime, fmtTok, fmtUsd, homeShort, MODE_LABEL, shortModel } from '../util';
 import { MODELS, EFFORTS, MODE_SHORT } from './SessionPanel';
 import { getTreeState, subscribeTree, isCollapsed, toggleNode } from '../treeState';
@@ -21,7 +21,7 @@ import { DEFAULT_LIMIT_ID, limitsFormOf, limitsIssues, limitsPayload, limitsSumm
 import { LimitRules, Num } from './LimitRules';
 import { useProfiles } from '../profiles';
 import { RUN_RESULT_CLS, RUN_RESULT_LABEL, RULE_EXAMPLES, badRules, defaultPromptPath, fmtDuration, luBars, parseRules, promptDirty, rulesText, runDurationMs, shortSha, parseEnv, envText, stepLabel,
-  joinSummary, generalSummary, policiesSummary, permissionsSummary, envSummary, stepsSummary, approvalChanges } from '../routines';
+  joinSummary, generalSummary, policiesSummary, permissionsSummary, envSummary, stepsSummary, approvalChanges, deliverIssues, deliverLabel } from '../routines';
 
 /**
  * 0.16.26: the dispatcher changed what runs outside Claude Code's permission checks (steps, allow rules, environment);
@@ -74,6 +74,8 @@ interface Form {
   ru: ResetUseForm;
   /** 0.15.1 */
   env: string; pre: string; post: string; postAlways: boolean; stepTimeout: string;
+  /** 0.29.0: delivery of the post step's message to a session (empty session = none) */
+  delMachine: string; delSession: string; delFile: string; delKind: string;
 }
 
 function formOf(r: RoutineDetail | null, firstMachine: string): Form {
@@ -89,6 +91,7 @@ function formOf(r: RoutineDetail | null, firstMachine: string): Form {
     maxRuntime: r ? (r.maxRuntimeMin == null ? '' : String(r.maxRuntimeMin)) : '30', maxAge: r?.maxAgeHours == null ? '' : String(r.maxAgeHours),
     closeSession: r ? r.closeSession : true,
     env: envText(s?.env), pre: s?.pre || '', post: s?.post || '', postAlways: !!s?.postAlways, stepTimeout: String(s?.stepTimeoutMin ?? 15),
+    delMachine: s?.deliver?.machine || '', delSession: s?.deliver?.sessionId || '', delFile: s?.deliver?.file || '', delKind: s?.deliver?.kind || 'result',
   };
 }
 
@@ -118,6 +121,26 @@ function LuChart({ runs }: { runs: RoutineRun[] }) {
       <svg width={width} height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label="LU per run">
         {bars.map((b, i) => <rect key={b.id} x={i * (W + GAP)} y={H - b.h} width={W} height={b.h} rx={2} className={cls('rt-bar', RUN_RESULT_CLS[b.result])}><title>{`${fmtTime(b.at)}: ${fmtTok(b.lu)} LU (${RUN_RESULT_LABEL[b.result] || b.result})`}</title></rect>)}
       </svg>
+    </div>
+  );
+}
+
+/** 0.29.0: the chip of a run's delivery to a session. */
+function DeliverChip({ x }: { x: RoutineDeliverRecord | null | undefined }) {
+  const l = deliverLabel(x);
+  if (!l) return null;
+  return <span className={cls('rres', l.cls)} title={x?.error || x?.note || `to ${x?.target}`} data-testid="routine-run-deliver">deliver {l.text}</span>;
+}
+
+function DeliverOutput({ x }: { x: RoutineDeliverRecord | null | undefined }) {
+  if (!x) return null;
+  const l = deliverLabel(x);
+  return (
+    <div className="rt-step-out" data-testid="routine-run-deliver-output">
+      <div className="muted">delivery · {l?.text} · {x.target} ({x.kind}){x.chars != null ? ` · ${x.chars} characters` : ''}</div>
+      {x.path && <div className="mono">{x.path}</div>}
+      {x.error && <div className="err">{x.error}</div>}
+      {x.note && <div className="faint">{x.note}</div>}
     </div>
   );
 }
@@ -156,11 +179,11 @@ function RunRow({ x }: { x: RoutineRun }) {
         <td className="num">{x.result === 'running' ? <span className="spinner" /> : fmtDuration(runDurationMs(x))}</td>
         <td className="num">{u ? <span title={u.model ? shortModel(u.model) : ''}>{fmtTok(tok)} · {fmtTok(u.lu)} LU · {fmtPct(u.pctWeekLu)}</span> : '-'}{u && u.usd ? <span className="faint"> · {fmtUsd(u.usd)}</span> : null}</td>
         <td className="mono">{x.promptSha ? <span title={x.promptSha}>{shortSha(x.promptSha)}</span> : '-'}{x.promptSource ? <span className={cls('faint', x.promptSource === 'snapshot' && 'rt-snap')}> {x.promptSource}</span> : null}</td>
-        <td>{hasSteps ? <button className="btn ghost sm rt-steps-btn" onClick={() => setStepsOpen(!stepsOpen)} aria-expanded={stepsOpen} title="Show the steps' output" data-testid="routine-run-steps">{stepsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<StepChip name="pre" x={x.steps?.pre} /><StepChip name="post" x={x.steps?.post} /></button> : <span className="faint">-</span>}</td>
+        <td>{hasSteps ? <button className="btn ghost sm rt-steps-btn" onClick={() => setStepsOpen(!stepsOpen)} aria-expanded={stepsOpen} title="Show the steps' output" data-testid="routine-run-steps">{stepsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<StepChip name="pre" x={x.steps?.pre} /><StepChip name="post" x={x.steps?.post} /><DeliverChip x={x.steps?.deliver} /></button> : <span className="faint">-</span>}</td>
         <td>{x.summary ? <button className="btn ghost sm" onClick={() => setOpen(!open)} aria-expanded={open} data-testid="routine-run-summary">{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />} summary</button> : <span className="faint">-</span>}</td>
         <td>{x.sessionId && x.machine ? <a href={href.session(x.machine, x.sessionId)} title={`${x.machine} · ${x.sessionId}`}><ExternalLink size={13} /> session</a> : x.orderId ? <a href={href.order(x.orderId)}>#{x.orderId}</a> : ''}</td>
       </tr>
-      {stepsOpen && hasSteps && <tr className="rt-summary-row"><td colSpan={9}><div className="rt-steps-out"><StepOutput name="pre" x={x.steps?.pre} /><StepOutput name="post" x={x.steps?.post} /></div></td></tr>}
+      {stepsOpen && hasSteps && <tr className="rt-summary-row"><td colSpan={9}><div className="rt-steps-out"><StepOutput name="pre" x={x.steps?.pre} /><StepOutput name="post" x={x.steps?.post} /><DeliverOutput x={x.steps?.deliver} /></div></td></tr>}
       {open && x.summary && <tr className="rt-summary-row"><td colSpan={9}><div className="rt-summary"><Markdown text={x.summary} /></div></td></tr>}
     </>
   );
@@ -270,7 +293,10 @@ export function RoutinePage({ id, onMenu }: { id: number | 'new'; onMenu: () => 
   const envP = parseEnv(f.env);
   const stepTimeout = Number(f.stepTimeout);
   const stepsBad = [f.pre.length > STEP_MAX && `Pre: up to ${STEP_MAX} characters`, f.post.length > STEP_MAX && `Post: up to ${STEP_MAX} characters`,
-    !(Number.isInteger(stepTimeout) && stepTimeout >= 1 && stepTimeout <= 240) && 'Step timeout: 1-240 minutes'].filter(Boolean) as string[];
+    !(Number.isInteger(stepTimeout) && stepTimeout >= 1 && stepTimeout <= 240) && 'Step timeout: 1-240 minutes',
+    ...deliverIssues({ machine: f.delMachine, session: f.delSession, file: f.delFile, post: f.post })].filter(Boolean) as string[];
+  // 0.29.0: running Longhall sessions of the delivery's machine, offered by name and id
+  const delSessions = useMemo(() => (tree.find(m => m.name === f.delMachine)?.dirs || []).flatMap(d => d.sessions).filter((x: any) => x.managed && !x.adopted && x.state !== 'ended'), [tree, f.delMachine]);
   const defaultLimitId = limitsView?.defaultLimitId || DEFAULT_LIMIT_ID;
   const limitOpts = useMemo(() => ruleLimitOptions(limitsView ? limitOptions(limitsView.providers, defaultLimitId) : [], [...f.limitRules, { limitId: f.ru.limitId }], defaultLimitId), [limitsView, f.limitRules, f.ru.limitId, defaultLimitId]);
   const limitsF = { rules: f.limitRules, retry: f.limitRetry };
@@ -318,6 +344,7 @@ export function RoutinePage({ id, onMenu }: { id: number | 'new'; onMenu: () => 
       machine: f.machine, cwd, model: f.model || null, effort: f.effort || null, permissionMode: f.mode, skipPermissions: f.skip, profile: f.profile || null,
       allowedTools: allow, disallowedTools: deny, prompt: { armory: f.armory, ...(f.path.trim() ? { path: f.path.trim() } : {}) },
       env: envP.env, pre: f.pre.trim() ? f.pre : null, post: f.post.trim() ? f.post : null, postAlways: f.postAlways, stepTimeoutMin: stepTimeout,
+      deliver: f.delSession.trim() && f.post.trim() ? { machine: f.delMachine.trim(), sessionId: f.delSession.trim(), file: f.delFile.trim() || null, kind: f.delKind || 'result' } : null,
     },
     maxConcurrent: Number(f.maxConc) || 1, skipIfRunning: f.skipRunning, ...limitsPayload(limitsF), ...resetUsePayload(f.ru), maxRuntimeMin: numOrNull(f.maxRuntime), maxAgeHours: numOrNull(f.maxAge), closeSession: f.closeSession,
   });
@@ -421,7 +448,7 @@ export function RoutinePage({ id, onMenu }: { id: number | 'new'; onMenu: () => 
     policies: policiesSummary({ ...f, limits: limitsSummary(f.limitRules, f.limitRetry, defaultLimitId) }),
     permissions: permissionsSummary({ modeLabel: MODE_SHORT[f.mode] || f.mode, skip: f.skip, allowed: allow.length, denied: deny.length }),
     environment: envSummary(Object.keys(envP.env)),
-    steps: stepsSummary({ pre: f.pre, post: f.post, postAlways: f.postAlways, timeoutMin: f.stepTimeout }),
+    steps: stepsSummary({ pre: f.pre, post: f.post, postAlways: f.postAlways, timeoutMin: f.stepTimeout, deliverTo: f.delSession.trim() ? (delSessions.find((x: any) => x.sessionId === f.delSession.trim())?.name || f.delSession.trim().slice(0, 36)) : '' }),
     prompt: joinSummary([`${f.armory || 'no armory'}:${promptPath}`, sha && shortSha(sha), !isNew && text.trim() ? `${text.split('\n').length} lines` : null]),
     runs: r ? joinSummary([running ? `${running} running now` : null, r.nextRunAt ? `next ${fmtTime(r.nextRunAt)}` : r.enabled ? 'no next run' : 'not on schedule', `last ok ${r.lastOkAt ? fmtTime(r.lastOkAt) : 'never'}`, r.usage7d?.runs ? `7 days: ${r.usage7d.runs} run${r.usage7d.runs === 1 ? '' : 's'}, ${fmtTok(r.usage7d.lu)} LU` : '7 days: no runs']) : '',
   };
@@ -635,12 +662,13 @@ export function RoutinePage({ id, onMenu }: { id: number | 'new'; onMenu: () => 
         {envP.errors.length > 0 && <div className="warn" data-testid="routine-env-errors"><div>{envP.errors.map(e => <div key={e}>{e}</div>)}</div></div>}
       </RtSection>
 
-      <RtSection id="steps" local={isNew} icon={<Terminal size={15} />} title="Steps" summary={sum.steps} dirty={secDirty(['pre', 'post', 'postAlways', 'stepTimeout'])} errors={stepsBad.length} testId="routine-steps">
+      <RtSection id="steps" local={isNew} icon={<Terminal size={15} />} title="Steps" summary={sum.steps} dirty={secDirty(['pre', 'post', 'postAlways', 'stepTimeout', 'delMachine', 'delSession', 'delFile', 'delKind'])} errors={stepsBad.length} testId="routine-steps">
         <p className="rt-intro">Shell commands run with <code>bash -lc</code> on {f.machine || 'the machine'} in the routine's directory, outside Claude - for what must not depend on the model: a due check or a lock before; rendering, e-mail, a state stamp or a commit after.</p>
         <dl className="rt-help">
           <div><dt>Pre</dt><dd>Exit 0 starts the session, <b>exit 3</b> skips the run as "not due" (no notification), any other exit fails it.</dd></div>
           <div><dt>Post</dt><dd>Runs after a successful run; a non-zero exit marks it "post step failed" (usage and summary stay). Never repeated, even after a server restart.</dd></div>
-          <div><dt>Variables</dt><dd><code>LONGHALL_ROUTINE</code> <code>LONGHALL_RUN_ID</code> <code>LONGHALL_DATE</code> <code>LONGHALL_STARTED_AT</code>; in post also <code>LONGHALL_RESULT</code> <code>LONGHALL_SESSION_ID</code> <code>LONGHALL_SUMMARY_FILE</code> (Claude's last answer).</dd></div>
+          <div><dt>Variables</dt><dd><code>LONGHALL_ROUTINE</code> <code>LONGHALL_RUN_ID</code> <code>LONGHALL_DATE</code> <code>LONGHALL_STARTED_AT</code>; in post also <code>LONGHALL_RESULT</code> <code>LONGHALL_SESSION_ID</code> <code>LONGHALL_SUMMARY_FILE</code> (Claude's last answer) and, with a delivery, <code>LONGHALL_DELIVER_FILE</code>.</dd></div>
+          <div><dt>Delivery</dt><dd>After a successful post step the hub sends a message file to a Longhall session on any machine, like a team message. The file is the path post writes into <code>$LONGHALL_DELIVER_FILE</code>, else the newest file matching the pattern changed during the run. No file = nothing is sent.</dd></div>
         </dl>
         <div className="rt-grid">
           <label className="field"><span>Pre</span>
@@ -660,6 +688,27 @@ export function RoutinePage({ id, onMenu }: { id: number | 'new'; onMenu: () => 
           <div className="rt-opts">
             <Toggle checked={f.postAlways} onChange={v => set('postAlways', v)} disabled={!f.post.trim()} title="Run post after every result" desc="Also after timeouts and failures, once pre passed - e.g. to release a lock; LONGHALL_RESULT says which." testId="routine-post-always" />
           </div>
+        </div>
+        <div className="rt-grid" data-testid="routine-deliver">
+          <label className="field"><span>Deliver to machine</span>
+            <select className="input" value={f.delMachine} onChange={e => set('delMachine', e.target.value)} data-testid="routine-deliver-machine">
+              <option value="">-</option>
+              {[...new Set([...tree.map(m => m.name), ...(f.delMachine ? [f.delMachine] : [])])].map(m => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>Session</span>
+            <input className="input mono" list="rt-deliver-sessions" value={f.delSession} onChange={e => set('delSession', e.target.value)} placeholder="full session id or exact name - empty = no delivery" spellCheck={false} data-testid="routine-deliver-session" />
+            <datalist id="rt-deliver-sessions">{delSessions.map((x: any) => <option key={x.sessionId} value={x.sessionId}>{x.name || x.sessionId}</option>)}</datalist>
+          </label>
+          <label className="field"><span>Message file</span>
+            <input className="input mono" value={f.delFile} onChange={e => set('delFile', e.target.value)} placeholder="out/handoff/{date}-*/message.txt (optional with $LONGHALL_DELIVER_FILE)" spellCheck={false} data-testid="routine-deliver-file" />
+            <span className="hint">relative to the routine's directory; <code>{'{date}'}</code> <code>{'{run}'}</code> <code>*</code> <code>?</code>; up to 20000 characters</span>
+          </label>
+          <label className="field"><span>Type</span>
+            <select className="input" value={f.delKind} onChange={e => set('delKind', e.target.value)} data-testid="routine-deliver-kind">
+              {['result', 'blocker', 'question', 'fyi'].map(k => <option key={k} value={k}>{k}</option>)}
+            </select>
+          </label>
         </div>
         {stepsBad.length > 0 && <div className="warn" data-testid="routine-steps-errors"><div>{stepsBad.map(e => <div key={e}>{e}</div>)}</div></div>}
       </RtSection>

@@ -187,7 +187,7 @@ test('turnLeadInfo: a text cut at the top of a fullscreen TUI screen is incomple
   const tail = ['  end of the first text.', '', '⏺ Second text.', ...dialog].join('\n');
   assert.deepEqual(turnLeadInfo(tail), { text: 'Second text.', complete: false });
   // the same turn on an enlarged screen: prompt, tool, the whole text
-  const full = ['❯ check Anahit', '', '⏺ gmail-drafts - create_draft (MCP)(to: "a@b.c")', '  ⎿  Draft created', '', '⏺ Summary:', '', '  - item', '', '  Draft r-1:', '', '  Od: sender@example.com', '  Do: recipient@example.com', '', '  Hi,', '  text.', ...dialog].join('\n');
+  const full = ['❯ check Alice', '', '⏺ gmail-drafts - create_draft (MCP)(to: "a@b.c")', '  ⎿  Draft created', '', '⏺ Summary:', '', '  - item', '', '  Draft r-1:', '', '  Od: sender@example.com', '  Do: recipient@example.com', '', '  Hi,', '  text.', ...dialog].join('\n');
   assert.deepEqual(turnLeadInfo(full), { text: 'Summary:\n\n- item\n\nDraft r-1:\n\nOd: sender@example.com\nDo: recipient@example.com\n\nHi,\ntext.', complete: true });
   // a text block at the very top edge of the capture (nothing above it) may have been cut: incomplete
   assert.equal(turnLeadInfo(['⏺ Only text.', ...dialog].join('\n')).complete, false);

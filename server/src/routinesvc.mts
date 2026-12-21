@@ -21,12 +21,13 @@ import type { ClaudeAuthService } from './claudeauth.mjs';
 import { findReport } from './orders.mjs';
 import { parseResetUse, resetUseDue, dueTick, missedTick, tickLabel, CATCHUP_DELAY_MS, evaluatePolicies, overRuntime, routineRow, routineView, RoutineError, RoutineInput, RoutineTemplate, RoutineSession, RESULT_LABEL, runEnd, runSummary, runUsage, runSessionName, sha256, ageOverdue, cronPreview, RunObservation,
   DEFAULT_STEP_TIMEOUT_MIN, StepRecord, RunSteps, parseSteps, stepOk, preDecision, postDue, stepText, runEnv, needsSteps,
+  DeliverRecord, deliverHeader, deliverText, DELIVER_TEXT_MAX,
   RoutineApproval, parseApproval, surfaceOf, surfaceWidening, definitionDiff, mergeSessionPatch, HIDDEN,
   LimitRule, RuleReading, LimitRetry, limitRulesOf, ruleLabel, blockingRules, stoppingRule, parseLimitRetry, retryNextTry } from './routines.mjs';
 import { systemTimeZone } from './config.mjs';
 
 /** session run results that are final failures (notified) */
-const RUN_FAILURES = ['timeout', 'start_failed', 'ended', 'pre_failed', 'post_failed', 'auth_expired', 'stopped_limit'];
+const RUN_FAILURES = ['timeout', 'start_failed', 'ended', 'pre_failed', 'post_failed', 'auth_expired', 'stopped_limit', 'deliver_failed'];
 /** 0.22.0: how often a limit with a stop rule is refreshed (in the background) while a run of the routine runs */
 const STOP_FRESH_MS = 5 * 60e3;
 /** where a limit reading came from, as reasons show it ("statusline mac", "test override"); null = no reading */
@@ -69,6 +70,8 @@ export class RoutineService {
   armory: ArmoryService | null = null;
   /** 0.17.1: Claude Code login of the machines - a logged-out machine gives the run "auth_expired" before the session */
   claudeAuth: ClaudeAuthService | null = null;
+  /** 0.29.0: sends a routine's message to a session (WorkerService.deliverFromRoutine); set by the server */
+  deliver: ((actor: string, machine: string, sessionId: string, text: string, kind: string) => Promise<any>) | null = null;
   log: (m: string) => void = () => {};
 
   constructor(private db: Db, private hub: Hub, private orders: OrderService, private limits: LimitsService, private notifier: Notifier | null, private tickMs = 10e3, public tz = systemTimeZone()) {}
@@ -129,7 +132,7 @@ export class RoutineService {
       machine: x.machine ?? null, sessionId: x.session_id ?? null, startedAt: x.started_at ?? null, endedAt: x.ended_at ?? null,
       promptSha: x.prompt_sha ?? null, promptSource: x.prompt_source ?? null, usage: json(x.usage), summary: x.summary ?? null,
       // 0.15.1 pre / post steps (exit code, duration, output tail)
-      steps: x.steps ? { pre: parseSteps(x.steps).pre ?? null, post: parseSteps(x.steps).post ?? null } : null,
+      steps: x.steps ? { pre: parseSteps(x.steps).pre ?? null, post: parseSteps(x.steps).post ?? null, deliver: parseSteps(x.steps).deliver ?? null } : null,
     }));
     const orders = this.db.routineOrders(r.id).slice(0, 20).map(o => ({ id: o.id, title: o.title, status: o.status, sessionId: o.session_id, createdAt: o.created_at, usage: o.usage ? JSON.parse(o.usage) : null, error: o.error }));
     return { ...routineView(r, this.stats(r), this.tz)!, runs, orders };
@@ -575,17 +578,21 @@ export class RoutineService {
    * 0.15.1: one pre / post step through the agent (`routines.exec`, scheduler-only). The step's start is stored before
    * the call, so a server restart during a post step can never run it a second time.
    */
-  private async runStep(r: any, s: RoutineSession, runId: number, kind: 'pre' | 'post', env: Record<string, string>, summary?: string): Promise<StepRecord> {
+  private async runStep(r: any, s: RoutineSession, runId: number, kind: 'pre' | 'post', env: Record<string, string>, summary?: string, runStartMs?: number): Promise<StepRecord & { deliverRead?: any }> {
     const t0 = Date.now();
     const startedAt = new Date(t0).toISOString();
     this.saveSteps(runId, { [kind]: { startedAt } });
     let rec: StepRecord;
+    let deliverRead: any;
+    // 0.29.0: the post step of a delivery - the agent reads the message file after it (an older agent returns none)
+    const deliver = kind === 'post' && s.deliver ? { file: s.deliver.file ?? null, sinceMs: runStartMs ?? t0, maxChars: DELIVER_TEXT_MAX } : null;
     try {
       const x = await this.hub.call({ actor: `routine:${r.name}`, scheduler: SCHEDULER }, s.machine, 'routines.exec', {
         cwd: s.cwd, command: s[kind], env, timeoutSec: (s.stepTimeoutMin || DEFAULT_STEP_TIMEOUT_MIN) * 60,
-        routine: { id: r.id, name: r.name, runId }, ...(summary !== undefined ? { summary } : {}), ...(s.profile ? { profile: s.profile } : {}),
+        routine: { id: r.id, name: r.name, runId }, ...(summary !== undefined ? { summary } : {}), ...(s.profile ? { profile: s.profile } : {}), ...(deliver ? { deliver } : {}),
       });
       rec = { startedAt, endedAt: new Date().toISOString(), exitCode: x.exitCode ?? null, signal: x.signal ?? null, timedOut: !!x.timedOut, ms: x.ms ?? Date.now() - t0, output: String(x.output || '').slice(-8192), truncated: !!x.truncated };
+      if (deliver) deliverRead = x.deliver ?? null;
     } catch (e: any) {
       rec = { startedAt, endedAt: new Date().toISOString(), exitCode: null, ms: Date.now() - t0, error: `${e.code ? `${e.code}: ` : ''}${e.message}` };
     }
@@ -593,7 +600,41 @@ export class RoutineService {
     this.log(`routine ${r.name}: run #${runId} ${kind} step ${stepText(rec)}`);
     const cur = this.db.routine(r.id);
     if (cur) this.emit(cur.id);
-    return rec;
+    return deliver ? { ...rec, deliverRead } : rec;
+  }
+
+  /**
+   * 0.29.0: sends the message the agent read after a successful post step to the routine's target session. The start
+   * is stored first: after a hub restart in the middle the delivery is never repeated (the run ends deliver_failed).
+   * Returns the record; `failed` makes the run deliver_failed, `none` (no file) leaves it ok.
+   */
+  private async deliverRun(r: any, s: RoutineSession, runId: number, read: any): Promise<DeliverRecord> {
+    const d = s.deliver!;
+    const base: DeliverRecord = { startedAt: new Date().toISOString(), target: `${d.machine}/${d.sessionId}`, kind: d.kind };
+    const done = (x: Partial<DeliverRecord>): DeliverRecord => {
+      const rec: DeliverRecord = { ...base, ...x, endedAt: new Date().toISOString() };
+      this.saveSteps(runId, { deliver: rec });
+      this.log(`routine ${r.name}: run #${runId} ${deliverText(rec)}`);
+      return rec;
+    };
+    if (read === null || read === undefined) {
+      const info = this.hub.machines.get(s.machine)?.conn.info;
+      return done({ status: 'failed', error: `agent ${info?.agentVersion || '(unknown version)'} on ${s.machine} does not read delivery files - upgrade the agent to 0.29.0 or newer` });
+    }
+    if (read.error) return done({ status: 'failed', path: read.path ?? null, error: read.error });
+    if (typeof read.text !== 'string' || !read.text) return done({ status: 'none', path: read.path ?? null, note: read.reason || 'no message file' });
+    if (!this.deliver) return done({ status: 'failed', path: read.path ?? null, error: 'delivery is not available on this hub' });
+    this.saveSteps(runId, { deliver: { ...base, path: read.path ?? null, chars: read.text.length } });
+    const text = `${deliverHeader(r.name, runId, s.machine, d.kind, read.path ?? null)}\n${read.text}`;
+    try {
+      const res = await this.deliver(`routine:${r.name}`, d.machine, d.sessionId, text, d.kind);
+      this.db.audit({ actor: `routine:${r.name}`, machine: d.machine, sessionId: res?.sessionId ?? d.sessionId, method: 'routines.deliver', params: { id: r.id, runId, path: read.path ?? null, chars: read.text.length, kind: d.kind }, ok: true, result: { queued: !!res?.queued, inboxId: res?.inboxId ?? null } });
+      return done({ status: res?.queued ? 'queued' : 'ok', path: read.path ?? null, chars: read.text.length, inboxId: res?.inboxId ?? null, note: res?.queued ? (res.reason || null) : null, target: res?.target || base.target });
+    } catch (e: any) {
+      const error = `${e.code ? `${e.code}: ` : ''}${e.message}`;
+      this.db.audit({ actor: `routine:${r.name}`, machine: d.machine, sessionId: d.sessionId, method: 'routines.deliver', params: { id: r.id, runId, path: read.path ?? null, chars: read.text.length, kind: d.kind }, ok: false, error });
+      return done({ status: 'failed', path: read.path ?? null, chars: read.text.length, error });
+    }
   }
 
   private saveSteps(runId: number, patch: Partial<RunSteps>) {
@@ -674,7 +715,15 @@ export class RoutineService {
       }
       const s: RoutineSession | null = r?.session ? JSON.parse(r.session) : null;
       const steps = parseSteps(run.steps);
-      let post = !!s && postDue(s, steps, result);
+      // 0.29.0: a delivery began and the hub restarted before its outcome was stored - the message may have gone out
+      const lostDelivery = !!(steps.deliver?.startedAt && !steps.deliver.endedAt);
+      if (lostDelivery) {
+        reason = [reason, `the delivery to ${steps.deliver!.target} started at ${steps.deliver!.startedAt} but its outcome was lost (server restart) - not repeated`].filter(Boolean).join('; ');
+        result = 'deliver_failed';
+        steps.deliver = { ...steps.deliver!, endedAt: new Date().toISOString(), status: 'failed', error: 'outcome lost in a server restart - not repeated' };
+        patch.steps = JSON.stringify(steps);
+      }
+      let post = !lostDelivery && !!s && postDue(s, steps, result);
       // a post step that already started for this run (the server restarted during it) is never started again: it
       // may have delivered already (e-mail) - the run fails visibly instead
       if (post && steps.post?.startedAt) {
@@ -694,8 +743,16 @@ export class RoutineService {
         const startedMs = Date.parse(run.at);
         const env = runEnv(s, r.name, runId, startedMs, tz, { LONGHALL_RESULT: result, LONGHALL_SESSION_ID: run.session_id || '' });
         const res = result, why = reason;
-        this.runStep(r, s, runId, 'post', env, lastText ?? '')
-          .then(rec => this.settleRun(runId, stepOk(rec) ? res : 'post_failed', stepOk(rec) ? why : [why, `post step ${stepText(rec)}`].filter(Boolean).join('; ')))
+        this.runStep(r, s, runId, 'post', env, lastText ?? '', startedMs)
+          .then(async rec => {
+            if (!stepOk(rec)) return this.settleRun(runId, 'post_failed', [why, `post step ${stepText(rec)}`].filter(Boolean).join('; '));
+            // 0.29.0: the message of a successful post step goes to the routine's target session
+            if (s.deliver) {
+              const d = await this.deliverRun(r, s, runId, rec.deliverRead);
+              if (d.status === 'failed') return this.settleRun(runId, 'deliver_failed', [why, deliverText(d)].filter(Boolean).join('; '));
+            }
+            this.settleRun(runId, res, why);
+          })
           .catch(e => this.settleRun(runId, 'post_failed', [why, `post step: ${e.message}`].filter(Boolean).join('; ')))
           .finally(() => { if (this.stepping.get(runId) === 'post') this.stepping.delete(runId); });
         this.emit(r.id);

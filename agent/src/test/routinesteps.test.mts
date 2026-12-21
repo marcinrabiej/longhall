@@ -34,7 +34,7 @@ const work = mkdtempSync(join(tmpdir(), 'longhall-steps-cwd-'));
 
 test('feature routine-steps and version 0.15.4', () => {
   assert.ok(FEATURES.includes('routine-steps') && FEATURES.includes('routine-sessions'));
-  assert.equal(AGENT_VERSION, '0.28.8');
+  assert.equal(AGENT_VERSION, '0.29.5');
 });
 
 test('step params: the routine marker is required, command and timeout bounded, environment validated', () => {
@@ -131,7 +131,7 @@ test('restart of a routine run keeps skip-permissions, its rules and environment
   assert.equal(r.started, true);
   assert.equal(r.skipPermissions, true);
   assert.equal(r.notes, undefined);
-  assert.match(r.command, /^env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR CLAUDE_CODE_THINKING_DISPLAY_UPDATES=0 EXAMPLEAPP_SCHEDULER_HOST=0 \/opt\/claude --resume s-1 /);
+  assert.match(r.command, /^env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR EXAMPLEAPP_SCHEDULER_HOST=0 \/opt\/claude --resume s-1 /);
   assert.match(r.command, /--dangerously-skip-permissions/);
   assert.match(r.command, /--model opus/);
   const rec = a.loadRecipe('s-1')!;
@@ -155,7 +155,7 @@ test('restart without a valid marker (adopted, broken marker) drops skip-permiss
 // 0.18.22: a session created as a fork (`create -- --resume X --fork-session`) keeps those flags in its recipe; a
 // restart resumed with two --resume and the session ended. Resuming drops the flags that pick the conversation.
 test('restart of a forked session resumes its own id only (no second --resume, no --fork-session)', async () => {
-  const a = setup({ ...base, extraArgs: ['--resume', 'de4d552b-f863-4b8e-93f5-3e1dea1accd7', '--fork-session', '--add-dir', '/y'] });
+  const a = setup({ ...base, extraArgs: ['--resume', 'de400000-f863-4b8e-93f5-000000000002', '--fork-session', '--add-dir', '/y'] });
   const r = await restart(a);
   assert.equal(r.started, true);
   assert.equal((r.command.match(/--resume/g) || []).length, 1, r.command);

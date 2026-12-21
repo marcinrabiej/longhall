@@ -16,7 +16,7 @@ test('layer scope and plain-language text', () => {
   assert.deepEqual(scopeText('rules/nodes/mac.md'), { machines: 'mac only', tools: 'every tool' });
   assert.ok(pathAppliesTo('rules/nodes/mac/codex.md', 'mac', 'codex'));
   assert.ok(!pathAppliesTo('rules/nodes/mac/codex.md', 'mac', 'claude'));
-  assert.ok(!pathAppliesTo('rules/nodes/mac.md', 'claude-remote', 'claude'));
+  assert.ok(!pathAppliesTo('rules/nodes/mac.md', 'server-1', 'claude'));
   assert.deepEqual(['rules/nodes/mac/codex.md', 'rules/tools/codex.md', 'rules/common.md', 'rules/nodes/mac.md'].sort((a, b) => layerOrder(a) - layerOrder(b)), ['rules/common.md', 'rules/nodes/mac.md', 'rules/tools/codex.md', 'rules/nodes/mac/codex.md']);
 });
 

@@ -145,12 +145,12 @@ test('a terminal dialog Claude Code did not take, and a new question, still show
   } finally { await close(); }
 });
 
-// 0.28.0 (owner, 9.12.2026, #10240): the mail to approve was in the option previews, but the phone showed no previews
+// 0.28.0 (owner, 9.12.2026): the mail to approve was in the option previews, but the phone showed no previews
 // and sent the form with one tap. Now the mail is quoted above the options and the tap only picks.
 test('0.28.0: a mail to approve is quoted on the phone; a tap on an option picks it, Send answer sends', async ({ browser, baseURL }) => {
   test.setTimeout(60000);
   const MAIL = 'Do: jordan@example.com\nBCC: contact-group@example.com\nTemat: Re: Support Request\n\nHello Jordan,\n\nthank you for the detailed report. We found the cause and it is on our side.\n\n- Messenger: fixed today\n- WhatsApp: next week\n\nBest regards\nAlex';
-  const mail = { ...request('mail-q'), toolInput: { questions: [{ question: 'Ticket #10240: send this reply from Freshdesk?', header: 'Reply', multiSelect: false, options: [
+  const mail = { ...request('mail-q'), toolInput: { questions: [{ question: 'Ticket #1234: send this reply?', header: 'Reply', multiSelect: false, options: [
     { label: 'Send, keep open (Recommended)', description: 'The reply goes out with BCC.', preview: MAIL }, { label: 'Send and resolve', description: 'The ticket is resolved.', preview: MAIL }, { label: 'Not yet', description: 'Nothing goes out.' }] }] } };
   const hub: Hub = { perms: [mail], dialog: null, state: 'permission', history: baseHistory };
   const { page, close } = await openSession(browser, baseURL!, hub, 'Mail phone');

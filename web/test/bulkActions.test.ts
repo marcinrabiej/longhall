@@ -10,8 +10,8 @@ const item = (node: string, item: string, action = 'create') => ({ key: `${node}
 test('deploy line: count and machines; nothing waits = null', () => {
   assert.equal(deployAllText(null), null);
   assert.equal(deployAllText(P()), null);
-  const p = P({ count: 3, items: [item('mac', 'codex-agent:a'), item('mac', 'skill:b'), item('claude-remote', 'skill:b')] });
-  assert.equal(deployAllText(p), '3 changes waiting for deploy on mac, claude-remote');
+  const p = P({ count: 3, items: [item('mac', 'codex-agent:a'), item('mac', 'skill:b'), item('server-1', 'skill:b')] });
+  assert.equal(deployAllText(p), '3 changes waiting for deploy on mac, server-1');
   assert.equal(deployAllText(P({ count: 1, items: [item('mac', 'skill:b')] })), '1 change waiting for deploy on mac');
 });
 
@@ -59,7 +59,7 @@ test('routines: awaiting approval first, order kept; the dialog line', () => {
 test('0.27.2 approve plan: of proposals of one file only the newest is accepted, older ones replaced, partial overlap left', () => {
   const P = (id: number, paths: string[], armory = 'acme') => ({ id, title: `p${id}`, status: 'open', armory, files: paths.map(path => ({ path, action: 'change' })) });
   // the case of 8.12.2026: #63 replaces #62 (same procedura.md), #61 and #60 other files
-  const plan = approvePlan([P(63, ['skills/rp/procedura.md']), P(62, ['skills/rp/procedura.md']), P(61, ['routines/a.md'], 'marcin'), P(60, ['routines/b.md', 'skills/c.md'], 'marcin')]);
+  const plan = approvePlan([P(63, ['skills/rp/procedura.md']), P(62, ['skills/rp/procedura.md']), P(61, ['routines/a.md'], 'personal'), P(60, ['routines/b.md', 'skills/c.md'], 'personal')]);
   assert.deepEqual(plan.accept.map(p => p.id), [60, 61, 63]);
   assert.deepEqual(plan.replaced.map(r => [r.row.id, r.by.id]), [[62, 63]]);
   assert.deepEqual(plan.overlap, []);

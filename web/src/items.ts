@@ -27,10 +27,16 @@ export const TECH_TYPES = new Set(['custom-title', 'agent-name', 'mode', 'last-p
  * user but a Claude Code notification (e.g. a background task finished). Returns a short note or null.
  */
 export function harnessNotice(raw: string): { label: string; text: string } | null {
-  const t = raw.trim();
-  const m = /^<([a-z][a-z0-9-]*)>([\s\S]*)<\/\1>$/.exec(t);
+  let t = raw.trim().replace(/^Another Claude session sent a message:\s*\n/, '');
+  // 0.29.4: the agent cuts a long entry ("… [+3884 chars]"), so a long report loses its closing tag
+  const CLIP = /…\s*\[\+\d+ chars\]$/;
+  const clipped = CLIP.test(t);
+  if (clipped) t = t.replace(CLIP, '').trimEnd();
+  // 0.29.3: the opening tag may carry attributes (<agent-message from="…">)
+  const m = (clipped ? /^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>([\s\S]*?)(?:<\/\1>)?$/ : /^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>([\s\S]*)<\/\1>$/).exec(t);
   if (!m || ['command-name', 'local-command-stdout', 'local-command-stderr', 'bash-input', 'bash-stdout', 'bash-stderr', 'local-command-caveat'].includes(m[1])) return null;
   const inner = m[2];
+  if (m[1] === 'agent-message') return agentMessageNotice(inner);
   const pick = (k: string) => { const x = new RegExp(`<${k}>([\\s\\S]*?)</${k}>`).exec(inner); return x ? x[1].trim() : null; };
   const summary = pick('summary') || pick('description') || pick('message') || pick('status');
   const status = pick('status');
@@ -38,6 +44,22 @@ export function harnessNotice(raw: string): { label: string; text: string } | nu
   // 0.23.36: Claude Code escapes & < > in the tags; decoded before the cut, so no entity is cut in half
   const text = unescape(summary || inner.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim().slice(0, 240);
   return { label: LABEL[m[1]] || m[1], text: status && summary && status !== summary ? `${text} (${status})` : text };
+}
+
+/**
+ * 0.29.3: the report of a subagent the session started (Claude Code's "[Subagent hand-back]" frame) or a message from
+ * another agent of the session, as Claude Code queues it while the session works: an <agent-message from="…"> prompt.
+ * The panel showed it as a message from the user; now it is a quiet line with the first line of the report.
+ */
+function agentMessageNotice(inner: string): { label: string; text: string } {
+  // 0.29.5: Claude Code may put notices before the frame (<artifact-content-authored-by-others/>)
+  inner = inner.replace(/^(\s*<[a-z][a-z0-9-]*(?:\s[^>]*)?\/>)+/, '');
+  // the frame may follow a notice paragraph ("This agent read Artifact content…")
+  const handback = /\[Subagent hand-back\]/.test(inner);
+  const at = inner.indexOf('The report follows:');
+  const body = handback && at >= 0 ? inner.slice(at + 'The report follows:'.length) : inner.replace(/^\s*\[[^\]\n]{1,40}\]\s*/, '');
+  const line = body.split('\n').map(l => l.trim().replace(/^[-*#>\s]+/, '').replace(/\*\*/g, '')).find(Boolean) || '';
+  return { label: handback ? 'subagent report' : 'agent message', text: line.replace(/\s+/g, ' ').slice(0, 240) };
 }
 
 /** Codex technical lines (thread metadata, turn context, turn start/end, token counts) - shown with "show technical". */

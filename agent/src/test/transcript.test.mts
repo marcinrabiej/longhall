@@ -142,12 +142,12 @@ test('tailInfo.lastAt: the last conversation entry, not the bookkeeping lines ap
 });
 
 test('0.16.21: a thinking update (thinkingDisplay "updates") is marked to show; the answers of AskUserQuestion come with the result', () => {
-  const a = normalizeEntry({ type: 'assistant', thinkingDisplay: 'updates', message: { id: 'm', content: [{ type: 'thinking', thinking: 'Polecam PRO Vertical z Windą.' }, { type: 'thinking', thinking: '' }, { type: 'tool_use', id: 't', name: 'AskUserQuestion', input: {} }] } }, 1);
-  assert.deepEqual(a.blocks.slice(0, 2), [{ kind: 'thinking', text: 'Polecam PRO Vertical z Windą.', shown: true }, { kind: 'thinking', text: '' }]);
+  const a = normalizeEntry({ type: 'assistant', thinkingDisplay: 'updates', message: { id: 'm', content: [{ type: 'thinking', thinking: 'Polecam model A z podstawką.' }, { type: 'thinking', thinking: '' }, { type: 'tool_use', id: 't', name: 'AskUserQuestion', input: {} }] } }, 1);
+  assert.deepEqual(a.blocks.slice(0, 2), [{ kind: 'thinking', text: 'Polecam model A z podstawką.', shown: true }, { kind: 'thinking', text: '' }]);
   const plain = normalizeEntry({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'long raw reasoning' }] } }, 2);
   assert.equal((plain.blocks[0] as any).shown, undefined);
-  const u = normalizeEntry({ type: 'user', toolUseResult: { questions: [], answers: { 'Które zestawy?': 'Te drewniane są kiepskie.' } }, message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'The user answered: …' }] } }, 3);
-  assert.deepEqual((u.blocks[0] as any).answers, { 'Które zestawy?': 'Te drewniane są kiepskie.' });
+  const u = normalizeEntry({ type: 'user', toolUseResult: { questions: [], answers: { 'Które lampy?': 'Te małe są kiepskie.' } }, message: { content: [{ type: 'tool_result', tool_use_id: 't', content: 'The user answered: …' }] } }, 3);
+  assert.deepEqual((u.blocks[0] as any).answers, { 'Które lampy?': 'Te małe są kiepskie.' });
 });
 
 test('0.18.24: SendUserFile - files in the tool result and readSentFile serves only those images', () => {

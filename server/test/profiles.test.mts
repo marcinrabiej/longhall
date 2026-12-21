@@ -17,7 +17,7 @@ const collectorDir = join(here, '..', '..', '..', '..', 'collector');
 const TOKEN = 'profiles-token';
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 let fa: FakeAgent, old: FakeAgent, db: Db, hub: Hub, srv: LonghallServer, base: string, web: string;
-const PROFILES = [{ id: 'default', name: 'Marcin', isDefault: true }, { id: 'anna', name: 'Anna', isDefault: false }];
+const PROFILES = [{ id: 'default', name: 'Alex', isDefault: true }, { id: 'anna', name: 'Anna', isDefault: false }];
 
 before(async () => {
   fa = new FakeAgent('node-a');
@@ -88,7 +88,7 @@ test('0.24.5: the dispatcher (scope sessions) lists profiles without logins and 
   const disp = db.createServiceToken('disp2', ['read', 'sessions', 'orders']);
   const ro = db.createServiceToken('ro', ['read']);
   const brief = await (await req('/api/machines/node-a/profiles/brief', undefined, disp)).json();
-  assert.deepEqual(brief.profiles, [{ id: 'default', name: 'Marcin', isDefault: true }, { id: 'anna', name: 'Anna', isDefault: false }]);
+  assert.deepEqual(brief.profiles, [{ id: 'default', name: 'Alex', isDefault: true }, { id: 'anna', name: 'Anna', isDefault: false }]);
   assert.equal(typeof brief.active, 'string');
   assert.equal((await req('/api/machines/node-a/profiles/brief', undefined, ro)).status, 403);
   assert.equal((await req('/api/machines/node-a/profiles/active/set', { id: 'anna' }, ro)).status, 403);

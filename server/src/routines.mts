@@ -48,6 +48,52 @@ export interface RoutineSession {
   pre?: string | null; post?: string | null; postAlways?: boolean;
   /** minutes per step before its process group is killed (default 15) */
   stepTimeoutMin?: number;
+  /**
+   * 0.29.0: after a successful post step the hub sends a message file from the routine's machine to a Longhall session
+   * on any machine (through the session inbox, like a team message). See RoutineDeliver.
+   */
+  deliver?: RoutineDeliver | null;
+}
+
+/**
+ * 0.29.0: where the post step's message goes. The message file is the path the post step wrote into
+ * `$LONGHALL_DELIVER_FILE` (one line; relative to cwd or absolute), else `file`: a path relative to cwd or absolute
+ * with `{date}` (LONGHALL_DATE) and `{run}` (LONGHALL_RUN_ID) placeholders and `*` / `?` wildcards in file and
+ * directory names - the newest match changed since the run started. No file = nothing is sent.
+ */
+export interface RoutineDeliver {
+  /** target machine and session (full session id, or the session's exact name) */
+  machine: string; sessionId: string;
+  file: string | null;
+  /** message type, as `team send`: result (default), blocker, question or fyi */
+  kind: DeliverKind;
+}
+export const DELIVER_KINDS = ['result', 'blocker', 'question', 'fyi'] as const;
+export type DeliverKind = typeof DELIVER_KINDS[number];
+/** 0.29.0: the longest message a routine delivers (characters); a longer file fails the delivery, never cut */
+export const DELIVER_TEXT_MAX = 20000;
+export const DELIVER_FILE_MAX = 500;
+
+/** Validates `session.deliver` (null = none). */
+export function deliverDef(v: any, hasPost: boolean): RoutineDeliver | null {
+  const bad = (m: string) => { throw new RoutineError('PARAMS', m); };
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'object' || Array.isArray(v)) bad('session.deliver: {machine, sessionId, file?, kind?}');
+  if (typeof v.machine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v.machine.trim())) bad('session.deliver.machine: a machine name');
+  if (typeof v.sessionId !== 'string' || !v.sessionId.trim() || v.sessionId.trim().length > 200 || /[\n\r\0]/.test(v.sessionId)) bad('session.deliver.sessionId: the full session id or the exact session name');
+  let file: string | null = null;
+  if (v.file !== undefined && v.file !== null && !(typeof v.file === 'string' && !v.file.trim())) {
+    if (typeof v.file !== 'string') bad('session.deliver.file: a path (text)');
+    file = v.file.trim();
+    if (file!.length > DELIVER_FILE_MAX) bad(`session.deliver.file: up to ${DELIVER_FILE_MAX} characters`);
+    if (/[\n\r\0]/.test(file!)) bad('session.deliver.file: one line');
+    if (file!.split('/').includes('..')) bad('session.deliver.file: no ".." in the path');
+    if (file!.endsWith('/')) bad('session.deliver.file: a file, not a directory');
+  }
+  const kind = v.kind === undefined || v.kind === null || v.kind === '' ? 'result' : v.kind;
+  if (!(DELIVER_KINDS as readonly string[]).includes(kind)) bad(`session.deliver.kind: one of ${DELIVER_KINDS.join(', ')}`);
+  if (!hasPost) bad('session.deliver: needs a post step - the message is read after it (the post step writes the file, or its path into $LONGHALL_DELIVER_FILE)');
+  return { machine: v.machine.trim(), sessionId: v.sessionId.trim(), file, kind };
 }
 
 export const SESSION_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
@@ -245,6 +291,7 @@ export function sessionDef(x: any, name: string): RoutineSession {
     return v.replace(/\r\n/g, '\n');
   };
   const pre = step('pre'), post = step('post');
+  const deliver = deliverDef(x.deliver, !!post);
   if (x.postAlways !== undefined && x.postAlways !== null && typeof x.postAlways !== 'boolean') bad('session.postAlways: true | false');
   const stepTimeoutMin = x.stepTimeoutMin === undefined || x.stepTimeoutMin === null ? DEFAULT_STEP_TIMEOUT_MIN : x.stepTimeoutMin;
   if (!Number.isInteger(stepTimeoutMin) || stepTimeoutMin < 1 || stepTimeoutMin > 240) bad('session.stepTimeoutMin: 1-240 minutes');
@@ -257,7 +304,7 @@ export function sessionDef(x: any, name: string): RoutineSession {
     permissionMode: x.permissionMode || 'default', skipPermissions: x.skipPermissions === true, allowedTools, disallowedTools,
     profile: x.profile && x.profile !== 'default' ? x.profile : null,
     prompt: { armory: pr.armory, path },
-    env: { ...envIn }, pre, post, postAlways: x.postAlways === true, stepTimeoutMin,
+    env: { ...envIn }, pre, post, postAlways: x.postAlways === true, stepTimeoutMin, deliver,
   };
 }
 
@@ -481,6 +528,8 @@ export const RESULT_LABEL: Record<string, string> = {
   auth_expired: 'Claude login expired',
   // 0.22.0: a running run interrupted at a limit's stop threshold (the session stays open)
   stopped_limit: 'stopped (limit)',
+  // 0.29.0: the post step succeeded, the message to the session could not be sent
+  deliver_failed: 'delivery failed',
 };
 
 // ---------- 0.15.0: session routines ----------
@@ -550,8 +599,19 @@ export interface StepRecord {
   startedAt: string; endedAt?: string | null; exitCode?: number | null; signal?: string | null; timedOut?: boolean;
   ms?: number | null; output?: string; truncated?: boolean; error?: string | null;
 }
+/**
+ * 0.29.0: the delivery of a run's message (`routine_runs.steps.deliver`): `ok` = typed into the session, `queued` =
+ * kept in the hub inbox for it, `none` = no message file, `failed` = not sent (`error`). The start is stored before
+ * the send, so a hub restart in the middle never sends it twice.
+ */
+export interface DeliverRecord {
+  startedAt: string; endedAt?: string | null; status?: 'ok' | 'queued' | 'none' | 'failed' | null;
+  target: string; kind: string; path?: string | null; chars?: number | null; inboxId?: number | null;
+  /** why it is queued, or why there was nothing to send */
+  note?: string | null; error?: string | null;
+}
 /** `routine_runs.steps`: the steps and, while the post step runs, the session's result it runs after. */
-export interface RunSteps { pre?: StepRecord; post?: StepRecord; session?: { result: string; reason: string | null } }
+export interface RunSteps { pre?: StepRecord; post?: StepRecord; deliver?: DeliverRecord; session?: { result: string; reason: string | null } }
 
 export function parseSteps(t: string | null | undefined): RunSteps {
   if (!t) return {};
@@ -601,6 +661,21 @@ export function localDate(ms: number, tz: string): string {
  */
 export function runEnv(s: Pick<RoutineSession, 'env'>, name: string, runId: number, startedAtMs: number, tz: string, extra: Record<string, string> = {}): Record<string, string> {
   return { ...(s.env || {}), LONGHALL_ROUTINE: name, LONGHALL_RUN_ID: String(runId), LONGHALL_DATE: localDate(startedAtMs, tz), LONGHALL_STARTED_AT: new Date(startedAtMs).toISOString(), ...extra };
+}
+
+/** 0.29.0: the line above a delivered message (who sent it; the session cannot answer a routine). */
+export function deliverHeader(name: string, runId: number, machine: string, kind: string, path: string | null): string {
+  return `[Longhall message from routine "${name}" (run #${runId} on ${machine}${path ? `, file ${path}` : ''}); type: ${kind}; sent by the routine's post step - a routine cannot read replies]`;
+}
+
+/** 0.29.0: short text of a delivery for reasons and the panel. */
+export function deliverText(d: DeliverRecord): string {
+  const to = `${d.target} (${d.kind})`;
+  if (d.status === 'ok') return `delivered to ${to}${d.chars != null ? `, ${d.chars} characters` : ''}`;
+  if (d.status === 'queued') return `queued for ${to}${d.note ? ` - ${d.note}` : ''}`;
+  if (d.status === 'none') return `nothing to deliver${d.note ? ` - ${d.note}` : ''}`;
+  if (d.status === 'failed') return `delivery to ${to} failed: ${d.error || 'unknown error'}`;
+  return `delivery to ${to} started at ${d.startedAt}`;
 }
 
 /** Does a session definition need the agent's `routine-steps` feature (0.15.1)? */
@@ -672,9 +747,9 @@ function retryView(t: string | null | undefined): { tickAt: string; until: strin
  * without asking) and the environment of the claude process and of the steps - plus where they run (machine and
  * directory). The dispatcher may write them, but a run waits for the user's approval in the panel (`approval`).
  */
-export interface RoutineSurface { machine: string; cwd: string; pre: string | null; post: string | null; postAlways: boolean; allowedTools: string[]; env: Record<string, string> }
+export interface RoutineSurface { machine: string; cwd: string; pre: string | null; post: string | null; postAlways: boolean; allowedTools: string[]; env: Record<string, string>; deliver?: RoutineDeliver | null }
 export const surfaceOf = (s: RoutineSession): RoutineSurface =>
-  ({ machine: s.machine, cwd: s.cwd, pre: s.pre ?? null, post: s.post ?? null, postAlways: !!s.postAlways, allowedTools: [...(s.allowedTools || [])], env: { ...(s.env || {}) } });
+  ({ machine: s.machine, cwd: s.cwd, pre: s.pre ?? null, post: s.post ?? null, postAlways: !!s.postAlways, allowedTools: [...(s.allowedTools || [])], env: { ...(s.env || {}) }, deliver: s.deliver ?? null });
 
 /**
  * A dispatcher change awaiting the user's approval (column `routines.approval`, JSON; null = nothing pending).
@@ -689,8 +764,8 @@ export function parseApproval(t: string | null | undefined): RoutineApproval | n
 
 /**
  * Which parts of the surface `after` widens compared with the approved `before` (null = nothing approved yet): a new or
- * changed pre / post step, "post after every result" turned on, a new allow rule, a new or changed variable, or a new
- * machine / directory for a routine that has any of those. Removing steps, rules or variables (narrowing), deny rules,
+ * changed pre / post step, "post after every result" turned on, a new allow rule, a new or changed variable, a new or
+ * changed delivery to a session (0.29.0), or a new machine / directory for a routine that has any of those. Removing steps, rules or variables (narrowing), deny rules,
  * the prompt, the mode, the model and the schedule never need an approval.
  */
 export function surfaceWidening(before: RoutineSurface | null, after: RoutineSurface | null): string[] {
@@ -702,7 +777,9 @@ export function surfaceWidening(before: RoutineSurface | null, after: RoutineSur
   const allowed = new Set(before?.allowedTools || []);
   if (after.allowedTools.some(r => !allowed.has(r))) out.push('allowed tools');
   if (Object.entries(after.env).some(([k, v]) => before?.env?.[k] !== v)) out.push('environment');
-  const any = !!(after.pre || after.post || after.allowedTools.length || Object.keys(after.env).length);
+  // 0.29.0: a new or changed delivery types text into another session - the user approves it like a step
+  if (after.deliver && JSON.stringify(after.deliver) !== JSON.stringify(before?.deliver ?? null)) out.push('delivery to a session');
+  const any = !!(after.pre || after.post || after.allowedTools.length || Object.keys(after.env).length || after.deliver);
   if (any && before && (before.machine !== after.machine || before.cwd !== after.cwd)) out.push('machine or directory');
   return out;
 }

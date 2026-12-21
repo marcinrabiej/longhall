@@ -9,9 +9,9 @@ function mem() {
 
 test('a typed "Other answer" and a reason survive (per machine and request)', () => {
   const s = mem();
-  saveDraft('mac', 'r1', { answers: [[]], other: ['Może my przeczytajmy co on chciał'], msg: '', denyOpen: false }, s, 1000);
+  saveDraft('mac', 'r1', { answers: [[]], other: ['Może przeczytajmy jeszcze raz'], msg: '', denyOpen: false }, s, 1000);
   saveDraft('mac', 'r2', { answers: [['Tak']], other: [], msg: 'Najpierw wyjaśnij', denyOpen: true }, s, 1000);
-  assert.deepEqual(loadDraft('mac', 'r1', s, 2000), { answers: [[]], other: ['Może my przeczytajmy co on chciał'], msg: '', denyOpen: false, at: 1000 });
+  assert.deepEqual(loadDraft('mac', 'r1', s, 2000), { answers: [[]], other: ['Może przeczytajmy jeszcze raz'], msg: '', denyOpen: false, at: 1000 });
   assert.equal(loadDraft('mac', 'r2', s, 2000)?.msg, 'Najpierw wyjaśnij');
   assert.equal(loadDraft('remote', 'r1', s, 2000), null);
 });

@@ -10,10 +10,10 @@ test('account limits: own profile only; of the machine\'s own accounts the one r
   const all: any[] = [
     L({}), L({ account: 'profile:work', usedPct: 60 }),
     L({ provider: 'openai', tool: 'codex', limitId: 'openai:codex:primary', label: 'Codex', window: { minutes: 10080, kind: 'week' }, account: null, usedPct: 40, machines: ['mac'] }),
-    L({ provider: 'openai', tool: 'codex', limitId: 'openai:codex:primary', label: 'Codex', window: { minutes: 10080, kind: 'week' }, account: 'e98a', usedPct: 70, machines: ['claude-remote'] }),
+    L({ provider: 'openai', tool: 'codex', limitId: 'openai:codex:primary', label: 'Codex', window: { minutes: 10080, kind: 'week' }, account: 'e98a', usedPct: 70, machines: ['server-1'] }),
   ];
   assert.deepEqual(accountLimits(all, 'default', 'mac').map(l => [l.limitId, l.usedPct]), [['anthropic:week:all', 10], ['openai:codex:primary', 40]]);
-  assert.deepEqual(accountLimits(all, 'default', 'claude-remote').map(l => [l.limitId, l.usedPct]), [['anthropic:week:all', 10], ['openai:codex:primary', 70]]);
+  assert.deepEqual(accountLimits(all, 'default', 'server-1').map(l => [l.limitId, l.usedPct]), [['anthropic:week:all', 10], ['openai:codex:primary', 70]]);
   assert.deepEqual(accountLimits(all, 'work', 'mac').map(l => [l.limitId, l.usedPct]), [['anthropic:week:all', 60]]);
   assert.deepEqual(accountLimits(all, 'nobody', 'mac'), []);
 });

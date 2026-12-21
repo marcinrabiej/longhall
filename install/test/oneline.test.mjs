@@ -65,13 +65,13 @@ test('select falls back to a numbered question without raw mode', async () => {
 });
 
 test('machine names derived from hostnames satisfy the existing rule or are empty', () => {
-  assert.equal(sanitizeName('Marcins-MacBook-Pro.local'), 'marcins-macbook-pro');
+  assert.equal(sanitizeName('Alexs-MacBook-Pro.local'), 'alexs-macbook-pro');
   assert.equal(sanitizeName('My Laptop'), 'my-laptop');
   assert.equal(sanitizeName('_build01'), 'build01');
   assert.equal(sanitizeName('x'), '');
   assert.equal(sanitizeName('ąę'), '');
   assert.equal(sanitizeName('a'.repeat(40)).length, 31);
-  for (const h of ['Marcins-MacBook-Pro.local', 'My Laptop', 'a'.repeat(40), '--srv--1']) { const n = sanitizeName(h); if (n) assert.equal(nameCheck(n), n); }
+  for (const h of ['Alexs-MacBook-Pro.local', 'My Laptop', 'a'.repeat(40), '--srv--1']) { const n = sanitizeName(h); if (n) assert.equal(nameCheck(n), n); }
 });
 
 test('download base: HTTPS only, plain HTTP only to this computer', () => {

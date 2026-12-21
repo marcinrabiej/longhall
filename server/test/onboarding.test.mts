@@ -50,7 +50,7 @@ test('start: only a hub that never started (or finished) onboarding', () => {
 test('hub machine: first local machine from the config; join command', () => {
   assert.equal(hubMachine({ machines: [{ name: 'r', type: 'ssh' }, { name: 'mac', type: 'local' }, { name: 'tun', type: 'local' }] } as any), 'mac');
   assert.equal(hubMachine({ machines: [{ name: 'r', type: 'ssh' }] } as any), null);
-  assert.equal(joinCommand('https://longhall.ai/install.sh', 'marcin', 'box'), 'curl -fsSL https://longhall.ai/install.sh | bash -s -- join --hub marcin@box');
+  assert.equal(joinCommand('https://longhall.ai/install.sh', 'dev', 'box'), 'curl -fsSL https://longhall.ai/install.sh | bash -s -- join --hub dev@box');
 });
 
 // ---------- through the server ----------

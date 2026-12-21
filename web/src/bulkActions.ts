@@ -20,7 +20,7 @@ export function deployAllPlan(p: Pending, max = 8) {
   };
 }
 
-/** The bar's deploy line: "3 changes waiting for deploy on mac, claude-remote" (null = nothing waits). */
+/** The bar's deploy line: "3 changes waiting for deploy on mac, server-1" (null = nothing waits). */
 export function deployAllText(p: Pending | null): string | null {
   if (!p || !p.count) return null;
   const nodes = [...new Set(p.items.map(i => i.node))];

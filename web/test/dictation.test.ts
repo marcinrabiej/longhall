@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { composedValue } from '../src/dictation.ts';
 
 test('composedValue: Chrome - the value already holds the composed text', () => {
-  assert.equal(composedValue('Może my przeczytajmy', { data: 'przeczytajmy' }), 'Może my przeczytajmy');
+  assert.equal(composedValue('Może przeczytajmy', { data: 'przeczytajmy' }), 'Może przeczytajmy');
 });
 
 test('composedValue: WebKit dictation - marked text outside the value counts', () => {
-  assert.equal(composedValue('', { data: 'Może my przeczytajmy co on chciał.' }), 'Może my przeczytajmy co on chciał.');
+  assert.equal(composedValue('', { data: 'Może przeczytajmy jeszcze raz.' }), 'Może przeczytajmy jeszcze raz.');
   assert.equal(composedValue('Najpierw ', { data: 'zwrot' }), 'Najpierw zwrot');
 });
 

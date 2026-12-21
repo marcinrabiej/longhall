@@ -1,4 +1,4 @@
-// 0.26.22: the first prompt of a new session on a loaded machine (routine dysk-mac, 7.12: start_failed while the
+// 0.26.22: the first prompt of a new session on a loaded machine (a routine run: start_failed while the
 // hook events came 30-96 s late)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

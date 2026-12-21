@@ -115,6 +115,35 @@ export class WorkerService {
     return this.inbox().send(who, ctx, target.machine, target.sessionId, params, p => this.hub.call(ctx, target.machine, 'sessions.send', p));
   }
 
+  /**
+   * 0.29.0: a routine's post step delivers a message to a session on any machine (`session.deliver`). The same paths
+   * as `team send`: the coordinator collects it with other reports, `fyi` waits for the end of the turn, anything else
+   * is typed into the session or queued in its inbox. The target is a running Longhall session (full id, an id prefix
+   * of 8+ characters or its exact name); the text already carries the routine's header.
+   */
+  async deliverFromRoutine(actor: string, machine: string, sid: string, text: string, kind0: unknown) {
+    const kind = InboxService.kindOf(kind0);
+    if (!this.hub.machines.has(machine)) throw new HttpError(404, 'NOT_FOUND', `no machine ${machine}`);
+    if (this.hub.get(machine).conn.status !== 'online') throw new HttpError(503, 'OFFLINE', `machine ${machine} is offline`);
+    const onMachine = this.all().filter(x => x.machine === machine && x.s.managed && !x.s.adopted);
+    const match = (s: any) => s.sessionId === sid || (sid.length >= 8 && s.sessionId.startsWith(sid)) || s.name === sid;
+    const hits = onMachine.filter(x => match(x.s));
+    const live = hits.filter(x => x.s.state !== 'ended');
+    if (!live.length) throw new HttpError(hits.length ? 409 : 404, hits.length ? 'ENDED' : 'NOT_FOUND', hits.length ? `${machine}/${sid}: the session has ended - nothing was sent` : `${machine}/${sid}: no running Longhall session with this id or name`);
+    if (live.length > 1) throw new HttpError(409, 'AMBIGUOUS', `${machine}/${sid}: ${live.length} sessions match - use the full session id`);
+    const target = live[0].s;
+    const ctx = { actor, service: true };
+    const who = { kind: 'service', id: actor, scopes: [] } as unknown as Principal;
+    const coordinator = target.role === 'jarl' && target.writable !== false && this.hub.coordinatorMatches(machine, target.sessionId);
+    const base = { sessionId: target.sessionId, target: `${machine}/${target.sessionId}`, name: target.name ?? null };
+    if (coordinator || kind === 'fyi') {
+      await this.hub.checkWrite(ctx, machine, 'sessions.send', { sessionId: target.sessionId, text });
+      return { ...this.inbox().collect(ctx, machine, target.sessionId, text, kind, coordinator), ...base };
+    }
+    const res = await this.inbox().send(who, ctx, machine, target.sessionId, { text, force: true, queue: true }, p => this.hub.call(ctx, machine, 'sessions.send', p));
+    return { ...res, ...base };
+  }
+
   /** A relay addressed to the calling session only (the same verification as relay_get). */
   relay(who: Principal, id: string) {
     const me = this.self(who);

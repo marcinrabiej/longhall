@@ -1,6 +1,6 @@
 // The "more" menu of the session panel for ended sessions (0.16.25). A Codex thread closed with "sessions kill" has no
 // Clear and no Close, so "…" stood alone at the left edge of the panel; its menu was aligned to the button's right edge,
-// opened to the left, outside the panel, and showed as an empty white box (11.11, Marcin). Now it opens inside the
+// opened to the left, outside the panel, and showed as an empty white box (11.11). Now it opens inside the
 // panel and offers "Reopen" (the agent loads the closed thread again) and "Log". An ended Claude Code session and a
 // Codex thread of another client have no action bar at all. A live Codex thread keeps Clear, Close and the menu on the
 // right. The sessions are made up in the test browser (../fake.ts); the restart call is caught - nothing reaches a machine.

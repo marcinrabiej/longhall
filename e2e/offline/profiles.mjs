@@ -41,7 +41,7 @@ const login = (tool, ok, account) => ({ tool, installed: true, signedIn: ok, acc
 async function open(browser, viewport, hash = `#/s/${encodeURIComponent(M)}/${encodeURIComponent(S1)}`) {
   const ctx = await browser.newContext({ viewport, locale: 'en-GB', colorScheme: 'light', serviceWorkers: 'block' });
   const page = await ctx.newPage();
-  const st = { active: 'default', profiles: [{ id: 'default', name: 'Marcin', createdAt: null, isDefault: true }, { id: 'anna', name: 'Anna', createdAt: now(), isDefault: false }], posts: [] };
+  const st = { active: 'default', profiles: [{ id: 'default', name: 'Alex', createdAt: null, isDefault: true }, { id: 'anna', name: 'Anna', createdAt: now(), isDefault: false }], posts: [] };
   await page.routeWebSocket(/\/api\/ws/, ws => { ws.onMessage(() => {}); ws.send(JSON.stringify({ type: 'hello', tree: [machine] })); });
   await page.route(/\/api\//, async route => {
     const r = route.request();
@@ -53,7 +53,7 @@ async function open(browser, viewport, hash = `#/s/${encodeURIComponent(M)}/${en
     if (url.pathname === '/api/profiles/active') return json(200, { active: { [M]: st.active } });
     if (url.pathname === `/api/machines/${M}/profiles` && r.method() === 'GET') {
       const logins = url.searchParams.get('logins') === '1';
-      return json(200, { platform: 'darwin', active: st.active, profiles: st.profiles.map(p => ({ ...p, drift: [], ...(logins ? { logins: p.isDefault ? [login('claude', true, 'marcin@example.com'), login('codex', true, 'marcin@example.com'), login('antigravity', true, null)] : [login('claude', false), login('codex', true, 'anna@example.com'), login('antigravity', false)] } : {}) })) });
+      return json(200, { platform: 'darwin', active: st.active, profiles: st.profiles.map(p => ({ ...p, drift: [], ...(logins ? { logins: p.isDefault ? [login('claude', true, 'alex@example.com'), login('codex', true, 'alex@example.com'), login('antigravity', true, null)] : [login('claude', false), login('codex', true, 'anna@example.com'), login('antigravity', false)] } : {}) })) });
     }
     if (url.pathname === `/api/machines/${M}/profiles` && r.method() === 'POST') { const b = r.postDataJSON(); const p = { id: b.name.toLowerCase(), name: b.name, createdAt: now(), isDefault: false }; st.profiles.push(p); return json(200, p); }
     if (url.pathname === `/api/machines/${M}/profiles/active`) { st.active = r.postDataJSON().id; return json(200, { ok: true, active: st.active }); }
@@ -89,7 +89,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
     const { page, ctx, st } = await open(browser, { width: 1400, height: 900 });
     const sw = page.locator('[data-testid="profile-switch"]');
     await sw.waitFor({ timeout: 15000 });
-    assert.match(await sw.innerText(), /Marcin/);
+    assert.match(await sw.innerText(), /Alex/);
     assert.deepEqual([...new Set(await page.locator('.sess [data-testid="profile-badge"]').allInnerTexts())], ['Anna'], 'only the non-default session (in Recent and in the tree)');
     await shot(page, `profiles-${engine}-sidebar`);
     await sw.click();
@@ -102,7 +102,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
   await step(engine, 'Settings > Accounts: sign-ins per tool, Sign in opens the login, a profile is added, the active one is picked', async () => {
     const { page, ctx, st } = await open(browser, { width: 1400, height: 900 }, '#/settings/accounts');
     await page.locator('[data-testid="pf-login-anna-claude"]').waitFor({ timeout: 15000 });
-    assert.match(await page.locator('[data-testid="pf-login-default-claude"]').innerText(), /marcin@example\.com/);
+    assert.match(await page.locator('[data-testid="pf-login-default-claude"]').innerText(), /alex@example\.com/);
     assert.match(await page.locator('[data-testid="pf-login-anna-claude"]').innerText(), /not signed in/);
     assert.match(await page.locator('[data-testid="pf-login-anna-codex"]').innerText(), /anna@example\.com/);
     await shot(page, `profiles-${engine}-settings`);
@@ -126,7 +126,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
       await page.locator('[data-testid="new-session"]').click();
       const acc = page.locator('[data-testid="ns-account"]');
       await acc.waitFor();
-      assert.match(await acc.locator('option').first().innerText(), /Marcin \(active\)/);
+      assert.match(await acc.locator('option').first().innerText(), /Alex \(active\)/);
       if (pick) await acc.selectOption(pick);
       await page.locator('.modal input').first().fill(`t ${pick || 'default'}`);
       await page.locator('.modal .btn.primary').last().click();
@@ -151,7 +151,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
       await page.locator('[data-testid="new-session"]').click();
       const acc = page.locator('[data-testid="ns-account"]');
       await acc.waitFor();
-      assert.deepEqual(await acc.locator('option').allInnerTexts(), ['Anna (active)', 'Marcin']);
+      assert.deepEqual(await acc.locator('option').allInnerTexts(), ['Anna (active)', 'Alex']);
       assert.equal(await acc.inputValue(), 'anna', 'starts on the active account');
       if (pick) await acc.selectOption(pick);
       await page.locator('.modal input').first().fill(`t2 ${pick || 'left alone'}`);

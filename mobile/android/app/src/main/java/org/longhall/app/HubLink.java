@@ -24,8 +24,8 @@ final class HubLink {
     /** 0.25.5: "a session finished its turn" alerts, off by default (only what waits for a decision alerts). */
     static boolean doneNotices(Context c) { return prefs(c).getBoolean("doneNotices", false); }
     static void setDoneNotices(Context c, boolean on) { prefs(c).edit().putBoolean("doneNotices", on).apply(); }
-    /** 0.26.4: hold alerts while the web panel had input in the last N seconds (0 = off); on by default, 30 s. */
-    static final int DEFAULT_DESK_QUIET_SEC = 30;
+    /** 0.26.4: hold alerts while the web panel had input in the last N seconds (0 = off); on by default, 60 s (30 s before 0.28.9: reading a long answer without touching the panel counted as away). */
+    static final int DEFAULT_DESK_QUIET_SEC = 60;
     static int deskQuietSec(Context c) { return prefs(c).getInt("deskQuietSec", DEFAULT_DESK_QUIET_SEC); }
     static void setDeskQuietSec(Context c, int sec) { prefs(c).edit().putInt("deskQuietSec", Math.max(0, Math.min(MAX_DELAY_SEC, sec))).apply(); }
 

@@ -1,6 +1,6 @@
 // Session routines in the panel (0.15.0, routines v2): permission rule lists, run durations and results, the LU bar
 // chart scale, the unsaved-prompt guard; 0.15.1 the environment editor and step labels. Pure functions (tests: web/test/routines.test.ts).
-import type { RoutineRun, RoutineSession, RoutineSurface, RoutineView } from './types';
+import type { RoutineDeliver, RoutineDeliverRecord, RoutineRun, RoutineSession, RoutineSurface, RoutineView } from './types';
 
 /** Result labels and badge classes of routine runs (order routines and 0.15.0 session runs). */
 export const RUN_RESULT_LABEL: Record<string, string> = {
@@ -10,11 +10,12 @@ export const RUN_RESULT_LABEL: Record<string, string> = {
   skipped_unapproved: 'skipped (awaiting your approval)',
   auth_expired: 'Claude login expired',
   stopped_limit: 'stopped (limit)',
+  deliver_failed: 'delivery failed',
 };
 export const RUN_RESULT_CLS: Record<string, string> = {
   started: 'good', ok: 'good', running: 'run', skipped_running: 'meh', skipped_limit: 'meh', skipped_offline: 'meh', failed: 'bad', start_failed: 'bad', timeout: 'bad', ended: 'bad',
   skipped_pre: 'meh', pre_failed: 'bad', post_failed: 'bad', skipped_unapproved: 'meh', auth_expired: 'bad',
-  stopped_limit: 'bad',
+  stopped_limit: 'bad', deliver_failed: 'bad',
 };
 
 /** Examples shown next to the rule lists (Claude Code permission rule syntax). */
@@ -154,11 +155,42 @@ export function envSummary(keys: string[]): string {
   return `${keys.length} variable${keys.length === 1 ? '' : 's'}: ${names}`;
 }
 
-/** Steps: "pre · post · 15 min per step", "post after every result", "none". */
-export function stepsSummary(x: { pre: string; post: string; postAlways: boolean; timeoutMin: string }): string {
+/** Steps: "pre · post · 15 min per step", "post after every result", "none"; 0.29.0 "deliver to <session>". */
+export function stepsSummary(x: { pre: string; post: string; postAlways: boolean; timeoutMin: string; deliverTo?: string }): string {
   const pre = !!x.pre.trim(), post = !!x.post.trim();
   if (!pre && !post) return 'none';
-  return joinSummary([pre && 'pre', post && (x.postAlways ? 'post after every result' : 'post'), `${x.timeoutMin.trim() || '15'} min per step`]);
+  return joinSummary([pre && 'pre', post && (x.postAlways ? 'post after every result' : 'post'), post && !!x.deliverTo?.trim() && `deliver to ${x.deliverTo.trim()}`, `${x.timeoutMin.trim() || '15'} min per step`]);
+}
+
+/** 0.29.0: one line of a delivery definition ("node-2/abcd1234 · result · out/{date}-a/message.txt"). */
+export function deliverLine(d: RoutineDeliver | null | undefined): string | null {
+  if (!d) return null;
+  const sid = /^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(d.sessionId) ? d.sessionId.slice(0, 8) : d.sessionId;
+  return [`${d.machine}/${sid}`, d.kind, d.file || '$LONGHALL_DELIVER_FILE'].join(' · ');
+}
+
+/** 0.29.0: the chip of a run's delivery (text and badge class); null = no delivery in this run. */
+export function deliverLabel(d: RoutineDeliverRecord | null | undefined): { text: string; cls: string } | null {
+  if (!d) return null;
+  if (!d.endedAt || !d.status) return { text: 'sending', cls: 'run' };
+  if (d.status === 'ok') return { text: 'delivered', cls: 'good' };
+  if (d.status === 'queued') return { text: 'queued', cls: 'good' };
+  if (d.status === 'none') return { text: 'nothing to send', cls: 'meh' };
+  return { text: 'failed', cls: 'bad' };
+}
+
+/** 0.29.0: problems of the delivery fields in the editor (empty session = no delivery). */
+export function deliverIssues(x: { machine: string; session: string; file: string; post: string }): string[] {
+  if (!x.session.trim()) return [];
+  const out: string[] = [];
+  if (!x.post.trim()) out.push('Delivery: needs a post step');
+  if (!x.machine.trim()) out.push('Delivery: target machine');
+  if (/[\n\r]/.test(x.session)) out.push('Delivery: one session id or name');
+  const f = x.file.trim();
+  if (f && f.split('/').includes('..')) out.push('Delivery file: no ".." in the path');
+  if (f.length > 500) out.push('Delivery file: up to 500 characters');
+  if (f.endsWith('/')) out.push('Delivery file: a file, not a directory');
+  return out;
 }
 
 /** 0.16.26: one line of what the dispatcher changed, for the approval card (`was` / `now` null = none). */
@@ -185,6 +217,9 @@ export function approvalChanges(before: RoutineSurface | null | undefined, s: Ro
   const envLines = (e: Record<string, string>, keys: string[]) => keys.length ? keys.map(k => `${k}=${e[k]}`).join('\n') : null;
   const ek = Object.keys(ne).filter(k => be[k] !== ne[k]), gone = Object.keys(be).filter(k => !(k in ne));
   if (ek.length || gone.length) out.push({ key: 'env', label: 'Environment', was: envLines(be, [...Object.keys(be).filter(k => ek.includes(k)), ...gone]), now: envLines(ne, ek), block: true });
+  // 0.29.0: the post step's message to another session
+  const bd = deliverLine(b?.deliver), nd = deliverLine(s.deliver);
+  if (bd !== nd) out.push({ key: 'deliver', label: 'Delivery to a session', was: bd, now: nd });
   return out;
 }
 

@@ -7,19 +7,19 @@ import { turnLeadInfo, pickLead } from '../screen.mjs';
 // (by the session list) has it whole and must win - the question card came without the list.
 const side = (l: string) => l.padEnd(110) + '│' + 'pomiary/dev.json (untracked)';
 const visible = [
-  '     - polska firma, bez kleju',
+  '     - made by a small shop, no battery',
   '     - https://example.test/oferta/1',
-  '  2. Tor kulkowy Parkour, 254 el. - 141,89 zł',
+  '  2. Desk lamp B, 24 W - 79,90 zł',
   '     - https://example.test/oferta/2',
   '',
-  '  Do samodzielnej zabawy lepszy jest starter 8+.',
+  '  For a small desk lamp A is the better choice.',
   '─'.repeat(110),
-  '←  ☐ Budowanie  ✔ Submit  →',
+  '←  ☐ Lamps  ✔ Submit  →',
   '',
-  '│ Które zestawy wpisać do arkusza?',
+  '│ Które lampy wpisać do arkusza?',
   '',
-  '❯ 1. [ ] Wooden 89,90 (Recommended)',
-  '  2. [ ] Parkour 141,89',
+  '❯ 1. [ ] Lamp A 49,90 (Recommended)',
+  '  2. [ ] Lamp B 79,90',
   '  3. [ ] Type something',
   '     Submit',
   '─'.repeat(110),
@@ -28,7 +28,7 @@ const visible = [
   'Enter to select · ↑/↓ to navigate · Esc to cancel',
 ].map(side).join('\n');
 
-const full = 'Znalazłem 6 zestawów:\n\n  1. Wooden Tor kulkowy, 128 el. - 89,90 zł\n     - polska firma, bez kleju\n     - https://example.test/oferta/1\n  2. Tor kulkowy Parkour, 254 el. - 141,89 zł\n     - https://example.test/oferta/2\n\nDo samodzielnej zabawy lepszy jest starter 8+.';
+const full = 'Znalazłem 6 lamp:\n\n  1. Desk lamp A, 12 W - 49,90 zł\n     - made by a small shop, no battery\n     - https://example.test/oferta/1\n  2. Desk lamp B, 24 W - 79,90 zł\n     - https://example.test/oferta/2\n\nFor a small desk lamp A is the better choice.';
 
 test('the visible screen with the start of the text cut off gives no lead', () => {
   const r = turnLeadInfo(visible);
@@ -37,7 +37,7 @@ test('the visible screen with the start of the text cut off gives no lead', () =
 
 test('a lead read from the enlarged window a moment ago wins over an empty or cut visible read', () => {
   assert.equal(pickLead(null, full), full);
-  assert.equal(pickLead('Do samodzielnej zabawy lepszy jest starter 8+.', full), full);
+  assert.equal(pickLead('For a small desk lamp A is the better choice.', full), full);
   assert.equal(pickLead('nowy tekst', null), 'nowy tekst');
   assert.equal(pickLead(null, null), null);
 });

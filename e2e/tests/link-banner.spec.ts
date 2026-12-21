@@ -18,7 +18,7 @@ test('banner: tunnel down (refused login), hub not answering, offline, then back
   await page.goto('/#/');
   await expect(page.locator('[data-machine]').first()).toBeVisible({ timeout: 30_000 });
   let hold = true;
-  let health: any = tunnelDown('auth', 'The hub refused the login from this network (outside its allowed addresses it may ask for a second factor, which the tunnel cannot give). Tries again every 2 min or at once on another network.', 'marcin@hub: Permission denied (keyboard-interactive).', 140);
+  let health: any = tunnelDown('auth', 'The hub refused the login from this network (outside its allowed addresses it may ask for a second factor, which the tunnel cannot give). Tries again every 2 min or at once on another network.', 'dev@hub: Permission denied (keyboard-interactive).', 140);
   await page.routeWebSocket(/\/api\/ws/, ws => { if (hold) ws.close(); else ws.connectToServer(); });
   await page.route(/\/api\/health/, route => (hold ? route.fulfill(health) : route.continue()));
   let retried = 0;

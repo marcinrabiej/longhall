@@ -123,7 +123,7 @@ test.describe.serial('/permissions in the terminal card', () => {
     await expect(card).toContainText("This row can't be approved here");
     await expect(card.locator('[data-key="Enter"]')).toHaveCount(0);
     await shot(page, 'permissions-02b-recently-blocked-unapprovable');
-    // 11.11 (Marcin): the footer names no ←/→ here, and the tabs did nothing. ↑ up to the tab bar, then → (0.16.24)
+    // 11.11: the footer names no ←/→ here, and the tabs did nothing. ↑ up to the tab bar, then → (0.16.24)
     const list = fx('allow-list');
     expect(await step(list, () => tab('Allow').click())).toMatchObject({ keys: ['Up', 'Up', 'Up', 'Right'] });
 

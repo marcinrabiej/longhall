@@ -10,10 +10,10 @@ guardProtectedSessions();
 const ROLES = {
   rolesDir: '/x/roles', armoryRolesDir: '/x/state/armory/roles', roleMode: 'append',
   roles: [
-    { name: 'assistant', displayName: null, description: 'Personal assistant', model: 'opus', effort: 'high', version: null, path: '/a', hasRolePrompt: true, hasAgent: false, skills: ['offer-follow-up', 'lead-review'], hasHooks: false, worktree: false, reportMarker: '## Report', defaultPermissionMode: 'auto', source: 'armory', armory: 'marcin', extends: null, chain: ['armory:assistant'], permissions: { allow: [], deny: ['mcp__gmail-work__send_email'] } },
+    { name: 'assistant', displayName: null, description: 'Personal assistant', model: 'opus', effort: 'high', version: null, path: '/a', hasRolePrompt: true, hasAgent: false, skills: ['offer-follow-up', 'lead-review'], hasHooks: false, worktree: false, reportMarker: '## Report', defaultPermissionMode: 'auto', source: 'armory', armory: 'personal', extends: null, chain: ['armory:assistant'], permissions: { allow: [], deny: ['mcp__gmail-work__send_email'] } },
     { name: 'builder', displayName: 'Builder', description: 'Builds', model: 'opus', effort: 'high', version: '1', path: '/b', hasRolePrompt: true, hasAgent: true, skills: ['task-start'], hasHooks: true, worktree: true, reportMarker: '## Report', defaultPermissionMode: null, source: 'builtin' },
     { name: 'loose', displayName: null, description: null, model: null, effort: null, version: null, path: '/l', hasRolePrompt: false, hasAgent: false, skills: [], hasHooks: false, worktree: false, reportMarker: '## Report', defaultPermissionMode: null, source: 'armory', error: 'role loose: permissionMode: one of default, manual, acceptEdits, plan, auto' },
-    { name: 'support', displayName: null, description: 'Acme support (Helpdesk)', model: 'opus', effort: 'high', version: null, path: '/s', hasRolePrompt: true, hasAgent: false, skills: ['offer-follow-up', 'helpdesk', 'lead-review'], hasHooks: false, worktree: false, reportMarker: '## Report', defaultPermissionMode: 'auto', source: 'armory', armory: 'marcin', extends: 'assistant', chain: ['armory:assistant', 'armory:support'], permissions: { allow: ['Bash(python3 tools/hd_api.py get:*)', 'Bash(python3 tools/post_notes.py:*)'], deny: ['mcp__gmail-work__send_email'] } },
+    { name: 'support', displayName: null, description: 'Acme support (Helpdesk)', model: 'opus', effort: 'high', version: null, path: '/s', hasRolePrompt: true, hasAgent: false, skills: ['offer-follow-up', 'helpdesk', 'lead-review'], hasHooks: false, worktree: false, reportMarker: '## Report', defaultPermissionMode: 'auto', source: 'armory', armory: 'personal', extends: 'assistant', chain: ['armory:assistant', 'armory:support'], permissions: { allow: ['Bash(python3 tools/hd_api.py get:*)', 'Bash(python3 tools/post_notes.py:*)'], deny: ['mcp__gmail-work__send_email'] } },
   ],
 };
 
@@ -33,7 +33,7 @@ test('roles: armory roles in the new session dialog - marked, extends chain, a b
   await sel.selectOption('support');
   const info = page.getByTestId('ns-role-info');
   await expect(info).toContainText('Acme support (Helpdesk)');
-  await expect(info).toContainText('from the armory marcin');
+  await expect(info).toContainText('from the armory personal');
   await expect(info).toContainText('extends armory assistant');
   await expect(info).toContainText('permission rules: 2 allow, 1 deny');
   await expect(info).toContainText('is appended to the Claude Code system prompt');

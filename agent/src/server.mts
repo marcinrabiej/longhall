@@ -46,7 +46,7 @@ import { PROBE_PREFIX } from './limits/tui.mjs';
 import { CallLog, watchLoop } from './calls.mjs';
 import { ensureClaudePrefs, DEFAULT_CLAUDE_PREFS } from './claudeprefs.mjs';
 
-export const AGENT_VERSION = '0.28.8';
+export const AGENT_VERSION = '0.29.5';
 /**
  * Agent protocol version. 1 = 0.9.x (sessions, permissions, routines, usage); 2 = 0.10.0 adds the armory methods
  * (inventory.get, armory.*); 3 = 0.11.0 adds the Codex tool adapter (codex.* methods, `tools` in sessions.list,
@@ -90,7 +90,7 @@ const LIST_SHARE_MS = 1000;
 /** 0.26.23: how old a shared list (any key, the hub's poll included) may be for calls that only need where a session's
  * files are (history, usage, images, files, subscribe, capture) - not its live state (resolveRead). */
 const READ_SHARE_MS = 3000;
-export const FEATURES = ['resume-ended', 'limit-stop', 'agy-steer', 'agy-runtime', 'agy-role', 'inventory', 'armory', 'tools', 'codex', 'antigravity', 'mcp', 'limits', 'agy-sessions', 'projects', 'rename', 'dialog-keys', 'upload', 'clear-draft', 'upload-image', 'takeover', 'routine-sessions', 'routine-steps', 'codex-set', 'set-queue', 'rename-queue', 'codex-control', 'agy-clear', 'codex-log', 'agy-panel-decisions', 'call-results', 'worker-mcp', 'armory-roles', 'projects-registry', 'claude-auth', 'codex-rename', 'session-takeover', 'project-skills', 'project-skills-tools', 'codex-role', 'codex-images', 'engines', 'armory-bindings', 'role-skill-refs', 'library-projects', 'library-repo-copy', 'library-import', 'library-copy-replace', 'answer-on-model', 'project-skills-remove-plan', 'roles-read', 'role-overlay-rw', 'role-replace-prompt', 'coordinator-home', 'session-skills', 'local-projects', 'file-preview', 'profiles', 'office-preview', 'page-assets', LIBRARY_AGENTS_FEATURE, 'stop-background', 'media-stream'];
+export const FEATURES = ['resume-ended', 'limit-stop', 'agy-steer', 'agy-runtime', 'agy-role', 'inventory', 'armory', 'tools', 'codex', 'antigravity', 'mcp', 'limits', 'agy-sessions', 'projects', 'rename', 'dialog-keys', 'upload', 'clear-draft', 'upload-image', 'takeover', 'routine-sessions', 'routine-steps', 'codex-set', 'set-queue', 'rename-queue', 'codex-control', 'agy-clear', 'codex-log', 'agy-panel-decisions', 'call-results', 'worker-mcp', 'armory-roles', 'projects-registry', 'claude-auth', 'codex-rename', 'session-takeover', 'project-skills', 'project-skills-tools', 'codex-role', 'codex-images', 'engines', 'armory-bindings', 'role-skill-refs', 'library-projects', 'library-repo-copy', 'library-import', 'library-copy-replace', 'answer-on-model', 'project-skills-remove-plan', 'roles-read', 'role-overlay-rw', 'role-replace-prompt', 'coordinator-home', 'session-skills', 'local-projects', 'file-preview', 'profiles', 'office-preview', 'page-assets', LIBRARY_AGENTS_FEATURE, 'stop-background', 'media-stream', 'routine-deliver'];
 /** Tools whose sessions the agent can list (sessions.list `tools`). */
 export const TOOLS = ['claude', 'codex', 'antigravity'];
 
@@ -1733,7 +1733,7 @@ export class Agent {
   /** First message of a session (order brief): pasted after the TUI starts, confirmed by the UserPromptSubmit hook. */
   /**
    * 0.26.22: how long the first prompt waits for its submit to show (UserPromptSubmit / working). On a loaded Mac the
-   * hook events reached the agent 30-96 s late (7.12, routine dysk-mac: "start_failed", the session closed unused).
+   * hook events reached the agent 30-96 s late (a routine run ended "start_failed" and its session closed unused).
    * Past the first 20 s the wait goes on only while nothing shows the prompt stuck (see firstPromptStuck).
    */
   firstPromptWaitMs = 60_000;

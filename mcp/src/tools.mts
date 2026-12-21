@@ -135,6 +135,12 @@ const routinesShape = {
   post: z.string().max(8000).nullable().optional().describe('create/update (session): shell commands after a successful session (LONGHALL_RESULT, LONGHALL_SUMMARY_FILE, LONGHALL_DATE, ...); null removes it. Waits for the user\'s approval'),
   postAlways: z.boolean().optional().describe('create/update (session): run post after every result (cleanup such as releasing a lock)'),
   stepTimeoutMin: z.number().int().min(1).max(240).optional().describe('create/update (session): minutes per step (default 15)'),
+  deliver: z.object({
+    machine: str().describe('machine of the target session'),
+    sessionId: str().describe('the target session: its full id (best) or its exact name'),
+    file: z.string().max(500).nullable().optional().describe('the message file: a path relative to cwd (or absolute) with {date} (LONGHALL_DATE), {run} (LONGHALL_RUN_ID) and * / ? wildcards - the newest match changed during the run. Leave it out when the post step writes the path of its message file into $LONGHALL_DELIVER_FILE (that path wins)'),
+    kind: z.enum(['result', 'blocker', 'question', 'fyi']).optional().describe('message type, as team send (default result)'),
+  }).nullable().optional().describe('create/update (session, needs post): after a successful post step the hub sends the message file (up to 20000 characters) to a Longhall session on any machine through its inbox, with a header naming the routine and the run. No file = nothing sent. The run shows ok / queued / nothing / failed (result "delivery failed"). null removes it. A new or changed delivery waits for the user\'s approval'),
   title: str().optional().describe('create/update (order routine): order title'),
   brief: str().optional().describe('create/update (order routine): order brief'),
   role: z.string().optional().describe('create/update (order routine): role'),
@@ -235,7 +241,7 @@ const D = {
     'get - details of a Longhall routine. Session routines (kind "session"): every run is a Longhall session with the prompt file from the armory; machine, mode, allowed / denied tools, skip-permissions, environment variable names and whether pre / post shell steps exist (all read-only), recent runs with result, session link, usage, summary and step results (exit code, duration, end of the output). Order routines: order template, policies, recent runs with outcome, orders.',
     'run_now - run now (the same policies as cron: skipped when the previous order is still running or the weekly limit is above the threshold); also works for a disabled routine. enable / disable - turn the schedule on or off.',
     'create / update / delete / preview - manage routines, ONLY after the user turned on "Dispatcher: manage routines" in the panel (Settings; off by default, only the user changes it; until then the server refuses with 403 - ask the user, never work around it). Every change is audited with a diff.',
-    'create - a session routine (name, cron, machine, cwd, promptArmory, and promptContent or an existing promptPath; optionally tz, model, effort, permissionMode, allowedTools, disallowedTools, env, pre, post, postAlways, stepTimeoutMin, maxRuntimeMin, maxAgeHours, policies, enabled) or kind=order (title, brief, machine, cwd, role, ...). update - change only the fields you pass (lists and env replace the whole list / map). preview - the same parameters with nothing saved: the normalized definition, the diff, the next 5 runs, what will wait for approval and whether confirm is needed; use it before create and update.',
+    'create - a session routine (name, cron, machine, cwd, promptArmory, and promptContent or an existing promptPath; optionally tz, model, effort, permissionMode, allowedTools, disallowedTools, env, pre, post, postAlways, stepTimeoutMin, deliver, maxRuntimeMin, maxAgeHours, policies, enabled) or kind=order (title, brief, machine, cwd, role, ...). update - change only the fields you pass (lists and env replace the whole list / map). preview - the same parameters with nothing saved: the normalized definition, the diff, the next 5 runs, what will wait for approval and whether confirm is needed; use it before create and update.',
     'Rules the server enforces: permissionMode default/acceptEdits/plan/auto only (never dontAsk or bypassPermissions); skip-permissions never - a routine that skips permissions is the user\'s, you cannot change or delete it (run_now / enable / disable still work). Pre / post steps, new allow rules and new or changed environment values run outside Claude Code\'s permission checks: when you add or change them the routine waits for the user\'s approval in the panel (approval: fields; every run, cron or run_now, is skipped as "awaiting your approval" until the user approves; the user is notified). Tell the user what to approve. Deny rules, removing steps, rules or variables, the prompt, mode, model and schedule need no approval.',
     'A routine the user created: update only after the user explicitly agreed to that change (confirm=true); you do not see its steps or any environment values ("[hidden]" keeps them). delete - always confirm=true after the user agreed (the run history goes too). Secrets never go through this tool.',
     'Creating and changing skip-permissions, and approving steps, is done by the user in the panel (#/routines).',
@@ -787,7 +793,15 @@ const RUN_LABEL: Record<string, string> = { started: 'started', skipped_running:
   // 0.15.1 steps
   skipped_pre: 'skipped (not due)', pre_failed: 'pre step failed', post_failed: 'post step failed',
   // 0.22.0: interrupted at a limit's stop threshold (the session stays open)
-  stopped_limit: 'stopped (limit)' };
+  stopped_limit: 'stopped (limit)',
+  // 0.29.0: the post step succeeded, its message could not be sent to the session
+  deliver_failed: 'delivery failed' };
+
+/** 0.29.0: the delivery of a run's message - where, its outcome and the file. */
+function deliverView(x: any) {
+  if (!x) return null;
+  return { status: x.status ?? 'sending', target: x.target, kind: x.kind, path: x.path ?? null, chars: x.chars ?? null, ...(x.inboxId ? { inboxId: x.inboxId } : {}), ...(x.note ? { note: x.note } : {}), ...(x.error ? { error: x.error } : {}) };
+}
 
 /** 0.15.1: a pre / post step of a run - outcome, duration and the end of its output. */
 function stepView(x: any) {
@@ -808,6 +822,8 @@ function routineRow(r: any) {
       prompt: r.prompt ? `${r.prompt.armory}:${r.prompt.path}${r.prompt.sha ? ` (${r.prompt.sha.slice(0, 7)})` : ''}` : null, maxAgeHours: r.maxAgeHours ?? null, lastOkAt: r.lastOkAt ?? null,
       // 0.15.1: environment names only (never values) and whether steps exist (never their commands)
       envKeys: Object.keys(s.env || {}), preStep: !!s.pre, postStep: !!s.post, postAlways: !!s.postAlways, stepTimeoutMin: s.stepTimeoutMin ?? null,
+      // 0.29.0: where the post step's message goes (no secrets: machine, session, file pattern, type)
+      deliver: s.deliver ?? null,
       // 0.16.26: the steps of a routine the dispatcher created (its own text); the user's stay hidden
       ...(s.pre && s.pre !== '[hidden]' ? { pre: s.pre } : {}), ...(s.post && s.post !== '[hidden]' ? { post: s.post } : {}),
       panel: `${PANEL_URL}/#/routines/${r.id}`,
@@ -840,7 +856,7 @@ async function routines(a: any, c: Client): Promise<ToolResult> {
           id: x.id, at: x.at, trigger: x.trigger, result: RUN_LABEL[x.result] || x.result, reason: x.reason, startedAt: x.startedAt, endedAt: x.endedAt,
           sessionUrl: x.sessionId && x.machine ? sessionUrl(x.machine, x.sessionId) : undefined, prompt: x.promptSha ? `${x.promptSha.slice(0, 7)} (${x.promptSource})` : null,
           lu: x.usage?.lu ?? null, pctWeek: x.usage?.pctWeekLu ?? null, model: x.usage?.model ?? null, summary: x.summary ? (x.summary.length > 400 ? x.summary.slice(0, 399) + '…' : x.summary) : null,
-          ...(x.steps?.pre || x.steps?.post ? { steps: { pre: stepView(x.steps.pre), post: stepView(x.steps.post) } } : {}),
+          ...(x.steps?.pre || x.steps?.post ? { steps: { pre: stepView(x.steps.pre), post: stepView(x.steps.post), ...(x.steps.deliver ? { deliver: deliverView(x.steps.deliver) } : {}) } } : {}),
         }));
         return ok(`Routine ${r.name} (#${r.id}, session routine): ${r.enabled ? 'enabled' : 'disabled'}, ${r.schedule}, next ${r.nextRunAt || '-'}, last ok ${r.lastOkAt || 'never'}.${r.session?.skipPermissions ? ' Runs SKIP PERMISSIONS (set by the user; you cannot write to these sessions).' : ''} Panel: ${PANEL_URL}/#/routines/${r.id}`, { ...routineRow(r), runs });
       }
@@ -899,12 +915,12 @@ async function routines(a: any, c: Client): Promise<ToolResult> {
 function routineBody(a: any, kind: string, dryRun: boolean) {
   const body: any = pick(a, ['name', 'cron', 'tz', 'enabled', 'maxConcurrent', 'skipIfRunning', 'limitThresholdPct', 'limitId', 'limitRules', 'limitRetryHours', 'resetUse', 'maxRuntimeMin', 'maxAgeHours', 'closeSession', 'confirm', 'promptContent']);
   if (kind === 'session') {
-    const s = pick(a, ['machine', 'cwd', 'model', 'effort', 'permissionMode', 'allowedTools', 'disallowedTools', 'env', 'pre', 'post', 'postAlways', 'stepTimeoutMin']);
+    const s = pick(a, ['machine', 'cwd', 'model', 'effort', 'permissionMode', 'allowedTools', 'disallowedTools', 'env', 'pre', 'post', 'postAlways', 'stepTimeoutMin', 'deliver']);
     const prompt = pick({ armory: a.promptArmory, path: a.promptPath }, ['armory', 'path']);
     if (Object.keys(prompt).length) s.prompt = prompt;
     if (Object.keys(s).length) body.session = s;
   } else {
-    for (const k of ['allowedTools', 'disallowedTools', 'env', 'pre', 'post', 'postAlways', 'stepTimeoutMin', 'promptArmory', 'promptPath', 'promptContent', 'maxAgeHours']) if (a[k] !== undefined) throw new ToolError('PARAMS', `${k}: only for session routines`);
+    for (const k of ['allowedTools', 'disallowedTools', 'env', 'pre', 'post', 'postAlways', 'stepTimeoutMin', 'deliver', 'promptArmory', 'promptPath', 'promptContent', 'maxAgeHours']) if (a[k] !== undefined) throw new ToolError('PARAMS', `${k}: only for session routines`);
     const t = pick(a, ['title', 'brief', 'machine', 'cwd', 'role', 'model', 'effort', 'permissionMode', 'worktree']);
     if (Object.keys(t).length) body.template = t;
   }

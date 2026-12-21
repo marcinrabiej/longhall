@@ -1,6 +1,9 @@
 // File preview (0.23.43): the panel shows a file a session names in its conversation (an image, Markdown, PDF, text).
 // Read-only, only from working folders (the session's folder, ~/dev, ~/Downloads, the coordinator home, Codex worktrees,
 // the agent scratchpads, panel uploads), never keys, credentials, dot-folders with secrets or a link out of these folders.
+// 0.29.2: also the configuration of the agents (~/.claude, ~/.claude.json, ~/.codex, ~/.gemini, Longhall's account
+// profiles) - settings, instructions, skills, backups, transcripts - without their login files, and with the values of
+// keys, tokens and passwords in JSON and TOML replaced by "••••".
 import { realpathSync, statSync, openSync, readSync, closeSync, readFileSync } from 'node:fs';
 import { join, resolve, isAbsolute, sep, basename, dirname, extname, relative } from 'node:path';
 import { tmpdir, userInfo } from 'node:os';
@@ -24,10 +27,11 @@ export const MAX_BINARY = 25 << 20;
 
 /** Folders and names never shown, wherever they are: keys, credentials, environment files, git internals. */
 const DENY_DIR = new Set(['.ssh', '.aws', '.gnupg', '.git', '.config', '.docker', '.kube', '.password-store', '.azure', '.gcloud', 'keychains', 'secrets', '.secrets']);
-const DENY_NAME = [/^\.env(\..*)?$/i, /\.env$/i, /(^|[-_.])tokens?$/i, /\.token$/i, /client_secret|service[-_]account/i, /\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn|ppk|asc|gpg)$/i, /^id_(rsa|dsa|ecdsa|ed25519)/i, /^(credentials|secrets?)(\.|$)/i, /secrets?\.env$/i, /^\.?netrc$/i, /^\.npmrc$/i, /^\.pypirc$/i, /^\.?tokens?(\.|$)/i, /tokens?\.(json|txt)$/i];
+const DENY_NAME = [/^\.?credentials\.json$/i, /^auth\.json$/i, /oauth[-_]?creds/i, /^\.env(\..*)?$/i, /\.env$/i, /(^|[-_.])tokens?$/i, /\.token$/i, /client_secret|service[-_]account/i, /\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn|ppk|asc|gpg)$/i, /^id_(rsa|dsa|ecdsa|ed25519)/i, /^(credentials|secrets?)(\.|$)/i, /secrets?\.env$/i, /^\.?netrc$/i, /^\.npmrc$/i, /^\.pypirc$/i, /^\.?tokens?(\.|$)/i, /tokens?\.(json|txt)$/i];
 
 export function fileKind(path: string): { kind: FileKind; mediaType: string } {
-  const name = basename(path).toLowerCase();
+  // a backup copy (settings.json.bak-2026-01-01, config.toml.bak) is shown as the file it copies
+  const name = basename(path).toLowerCase().replace(/(\.[a-z0-9]+)\.(bak|orig|old)([-_.][\w.-]*)?$/, '$1');
   const ext = name.includes('.') ? extname(name).slice(1) : name;
   if (IMAGE[ext]) return { kind: 'image', mediaType: IMAGE[ext] };
   if (MARKDOWN.has(ext)) return { kind: 'markdown', mediaType: 'text/markdown' };
@@ -42,12 +46,20 @@ export function fileKind(path: string): { kind: FileKind; mediaType: string } {
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
 
+/** 0.29.2: the configuration of the agents (their login files stay refused by name; secret values are masked). */
+const configCandidates = (home: string) => [join(home, '.claude'), join(home, '.claude.json'), join(home, '.codex'), join(home, '.gemini'), join(home, '.local', 'share', 'longhall', 'profiles')];
+export function configRoots(r: FileRoots): string[] {
+  const out = new Set<string>();
+  for (const c of configCandidates(r.home)) { const x = real(c); if (x && x !== '/' && x !== real(r.home)) out.add(x); }
+  return [...out];
+}
+
 /** The folders files may come from on this machine (real paths, so a link out of them is caught). */
 export function allowedRoots(r: FileRoots): string[] {
   let uid = 0;
   try { uid = userInfo().uid; } catch { /* no user */ }
   const cand = [r.cwd, join(r.home, 'dev'), join(r.home, 'Downloads'), join(r.home, 'longhall'), join(r.home, '.codex', 'worktrees'), r.uploads,
-    join(tmpdir(), `claude-${uid}`), `/tmp/claude-${uid}`, `/private/tmp/claude-${uid}`, ...(r.extra || [])];
+    join(tmpdir(), `claude-${uid}`), `/tmp/claude-${uid}`, `/private/tmp/claude-${uid}`, ...configCandidates(r.home), ...(r.extra || [])];
   const out = new Set<string>();
   for (const c of cand) { if (!c) continue; const x = real(c); if (x && x !== '/' && x !== real(r.home)) out.add(x); }
   return [...out];
@@ -64,7 +76,7 @@ function lexical(abs: string, home: string): string {
 /** Why a path may not be shown (null: it may). */
 export function refusal(abs: string, roots: string[]): string | null {
   const root = roots.find(x => abs === x || abs.startsWith(x.endsWith(sep) ? x : x + sep));
-  if (!root) return 'outside the working folders (the session folder, ~/dev, ~/Downloads, scratchpads)';
+  if (!root) return 'outside the working folders (the session folder, ~/dev, ~/Downloads, scratchpads, agent configuration)';
   const parts = relative(root, abs).split(sep).filter(Boolean);
   if (parts.some(p => DENY_DIR.has(p.toLowerCase()))) return 'in a folder with keys or configuration';
   const name = parts[parts.length - 1] || basename(abs);
@@ -83,6 +95,23 @@ export function resolveSessionPath(raw: unknown, r: FileRoots): string {
     p = resolve(r.cwd, p);
   }
   return resolve(p);
+}
+
+const within = (abs: string, roots: string[]) => roots.some(x => abs === x || abs.startsWith(x.endsWith(sep) ? x : x + sep));
+
+/** A key whose value is a secret: tokens, passwords, API and private keys, cookies, authorization headers (not the
+ * path to such a file or a date). */
+export const secretKey = (k: string) => !/(file|path|dir|date)$/i.test(k) && (/token|secret|passw|credential|cookie|authorization|bearer|api[-_]?key|private[-_]?key|access[-_]?key/i.test(k) || /[-_]key$/i.test(k));
+const MASK = '••••';
+/**
+ * Masks the string values of secret keys in JSON / JSONL (also JSON quoted inside a string, as in transcripts) and in
+ * TOML / YAML / env-style assignments; a value cut at the end of a truncated text is masked too.
+ */
+export function maskSecrets(text: string): string {
+  return text
+    .replace(/("((?:[^"\\\n]|\\.)*)"\s*:\s*)"(?:[^"\\\n]|\\.)*("|$)/gm, (m, pre, key) => secretKey(key) ? `${pre}"${MASK}"` : m)
+    .replace(/(\\"([^"\\\n]*)\\"\s*:\s*)\\"(?:[^"\\\n]|\\[^"])*(\\"|$)/gm, (m, pre, key) => secretKey(key) ? `${pre}\\"${MASK}\\"` : m)
+    .replace(/(^|[\s{,])(["']?)([A-Za-z0-9_.-]+)\2(\s*[=:]\s*)("(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?)/gm, (m, lead, q, key, eq, val) => secretKey(key) ? `${lead}${q}${key}${q}${eq}${val[0]}${MASK}${val[0]}` : m);
 }
 
 export interface FileInfo { path: string; name: string; dir: string; size: number; mtime: string; kind: FileKind; mediaType: string; tooLarge: boolean; truncated?: boolean }
@@ -116,7 +145,10 @@ export function readSessionFile(raw: unknown, r: FileRoots, content: boolean, as
   const buf = Buffer.alloc(n);
   const fd = openSync(rp, 'r');
   try { let off = 0; while (off < n) { const k = readSync(fd, buf, off, n - off, off); if (!k) break; off += k; } } finally { closeSync(fd); }
-  return { ...info, ...(st.size > n ? { truncated: true } : {}), data: buf.toString('base64') };
+  // 0.29.2: text from the agents' configuration goes out with its secret values masked
+  const cfg = configRoots(r);
+  const masked = (kind === 'text' || kind === 'markdown') && (within(rp, cfg) || within(lexical(abs, r.home), cfg));
+  return { ...info, ...(st.size > n ? { truncated: true } : {}), data: masked ? Buffer.from(maskSecrets(buf.toString('utf8'))).toString('base64') : buf.toString('base64') };
 }
 
 /**

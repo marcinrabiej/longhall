@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { parseEnvFile, hubRoute, localLink } from '../login.mjs';
 
 test('parseEnvFile: quotes, $HOME, comments', () => {
-  const e = parseEnvFile('# c\nLONGHALL_REMOTE=marcin@1.2.3.4\nLONGHALL_KEY=$HOME/.ssh/k\nLONGHALL_SERVER_SSH_OPTS="-i ~/.ssh/k"\nnoise\n');
-  assert.equal(e.LONGHALL_REMOTE, 'marcin@1.2.3.4');
+  const e = parseEnvFile('# c\nLONGHALL_REMOTE=dev@1.2.3.4\nLONGHALL_KEY=$HOME/.ssh/k\nLONGHALL_SERVER_SSH_OPTS="-i ~/.ssh/k"\nnoise\n');
+  assert.equal(e.LONGHALL_REMOTE, 'dev@1.2.3.4');
   assert.equal(e.LONGHALL_KEY, `${homedir()}/.ssh/k`);
   assert.equal(e.LONGHALL_SERVER_SSH_OPTS, `-i ${homedir()}/.ssh/k`);
 });

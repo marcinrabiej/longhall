@@ -978,7 +978,9 @@ const maskUrl = (u: string) => u.replace(/^([a-z]+:\/\/[^:@/\s]+):[^@/\s]+@/i, '
 function auditResult(r: any, method?: string) {
   if (!r || typeof r !== 'object') return r;
   // a routine step's output may carry anything the commands printed - its size only
-  if (method === 'routines.exec') return { exitCode: r.exitCode, signal: r.signal, timedOut: r.timedOut, ms: r.ms, output: `[${Buffer.byteLength(String(r.output || ''))} bytes]` };
+  if (method === 'routines.exec') return { exitCode: r.exitCode, signal: r.signal, timedOut: r.timedOut, ms: r.ms, output: `[${Buffer.byteLength(String(r.output || ''))} bytes]`,
+    // 0.29.0: the message file of a delivery - its path and size, never the text
+    ...(r.deliver ? { deliver: { path: r.deliver.path ?? null, chars: typeof r.deliver.text === 'string' ? r.deliver.text.length : null, reason: r.deliver.reason ?? null, error: r.deliver.error ?? null } } : {}) };
   const { screen, raw, command, canon, overrides, others, ...rest } = r;
   if (typeof rest.url === 'string') rest.url = maskUrl(rest.url);
   // armory apply: only what changed, no file contents

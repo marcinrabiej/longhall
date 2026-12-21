@@ -38,7 +38,7 @@ test('a fresh lock of Claude Code, a missing or broken file: nothing written', (
 
 test('the diff panel on the right of the screen is recognized, a plain screen is not', () => {
   const row = (l: string, r: string) => l.padEnd(110) + '│' + r;
-  const lines = [row('  - polska firma', '                ✕'), row('  - około 3 h', '4 files changed                      source: Current ▾'), row('', '')];
+  const lines = [row('  - small local shop', '                ✕'), row('  - about 3 h', '4 files changed                      source: Current ▾'), row('', '')];
   for (let i = 0; i < 20; i++) lines.push(row(`  linia ${i}`, i % 3 ? `pomiary/${i}.json` : ''));
   assert.equal(diffPanelOpen(lines.join('\n')), true);
   assert.equal(diffPanelOpen(lines.map(l => l.slice(0, 110)).join('\n')), false);

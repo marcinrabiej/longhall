@@ -215,10 +215,10 @@ test('0.25.5: a decision as one clear question with up to three one-tap answers'
   assert.equal(many.text, 'Pick (4 options)');
   assert.deepEqual(many.actions.map(a => [a.label, a.body.answers]), [['Ship it', ['Ship it (Recommended)']]]);
   const release = requestDecision('mac', { id: 'r8', toolName: 'AskUserQuestion', toolInput: { questions: [
-    { header: 'Commit/push', question: 'Commit and push?', options: [rec('Commit i push (Recommended)'), rec('Nie')] },
-    { header: 'Wydania', question: 'Hand over?', options: [rec('Przekaż do wydań (Recommended)'), rec('Jeszcze nie')] }] } });
-  assert.equal(release.text, 'Accept the recommended answers? Commit/push: Commit i push · Wydania: Przekaż do wydań');
-  assert.deepEqual(release.actions.map(a => [a.label, a.body]), [['Accept recommended', { decision: 'allow', answers: ['Commit i push (Recommended)', 'Przekaż do wydań (Recommended)'], confirm: true }]]);
+    { header: 'Save', question: 'Commit and push?', options: [rec('Save now (Recommended)'), rec('No')] },
+    { header: 'Deploy', question: 'Hand over?', options: [rec('Ship it (Recommended)'), rec('Not yet')] }] } });
+  assert.equal(release.text, 'Accept the recommended answers? Save: Save now · Deploy: Ship it');
+  assert.deepEqual(release.actions.map(a => [a.label, a.body]), [['Accept recommended', { decision: 'allow', answers: ['Save now (Recommended)', 'Ship it (Recommended)'], confirm: true }]]);
   // a question without a recommendation (or multi-select) among them: no button
   assert.equal(requestDecision('mac', { id: 'r9', toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'A', options: [rec('Yes (Recommended)')] }, { question: 'B', options: [four] }] } }).actions.length, 0);
   assert.equal(requestDecision('mac', { id: 'r10', toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'A', options: [rec('Yes (Recommended)')] }, { question: 'B', multiSelect: true, options: [rec('Yes (Recommended)')] }] } }).actions.length, 0);

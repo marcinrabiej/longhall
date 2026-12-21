@@ -14,7 +14,7 @@ import { STATE } from '../global-setup';
 guardProtectedSessions();
 
 const SENT = 'Please fix the draft: the second paragraph repeats the first.\nAnd keep the signature.';
-const PREFIXED = 'Od Jarla: poprawka treści draftu - drugi akapit powtarza pierwszy.\nPodpis bez zmian.';
+const PREFIXED = 'Od Jarla: fix the text of the draft - the second paragraph repeats the first.\nSignature unchanged.';
 const OWN = 'This one I typed myself in the panel.';
 
 let machine = '';

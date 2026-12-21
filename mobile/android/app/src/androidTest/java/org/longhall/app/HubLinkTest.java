@@ -74,8 +74,8 @@ public class HubLinkTest {
         server.enqueue(new MockResponse().setBody("{\"cursor\":512,\"state\":\"s1\",\"items\":[" + item("perm:mac:req-1", "Bash: npm test") + "],\"notices\":[{\"id\":500,\"kind\":\"done\",\"title\":\"Old\",\"body\":\"old\",\"url\":\"#/s/mac/x\"}],\"app\":null}"));
         assertEquals(LinkPoller.Status.OK, poller.poll(credential, connections, 1000).status);
         RecordedRequest first = server.takeRequest();
-        // 0.26.23: with "Quiet while at the computer" at its default (30 s) the link asks with quiet=30 (since 0.26.4)
-        assertEquals("/api/devices/attention?quiet=30&wait=50", first.getPath());
+        // 0.26.23: with "Quiet while at the computer" at its default (60 s since 0.28.9, 30 s before) the link asks with quiet=60 (since 0.26.4)
+        assertEquals("/api/devices/attention?quiet=60&wait=50", first.getPath());
         assertEquals("Bearer synthetic-link-token", first.getHeader("Authorization"));
         assertEquals("GET", first.getMethod());
         StatusBarNotification alert = find("item:perm:mac:req-1");
@@ -92,7 +92,7 @@ public class HubLinkTest {
         // Second poll: item answered (cancelled), a new notice arrives on `updates`.
         server.enqueue(new MockResponse().setBody("{\"cursor\":513,\"state\":\"s2\",\"items\":[],\"notices\":[{\"id\":513,\"kind\":\"done\",\"title\":\"LONGHALL\",\"body\":\"Turn finished\",\"url\":\"#/s/mac/f0801aea\"}],\"app\":null}"));
         assertEquals(LinkPoller.Status.OK, poller.poll(credential, connections, 2000).status);
-        assertEquals("/api/devices/attention?after=512&quiet=30&state=s1&wait=50", server.takeRequest().getPath());
+        assertEquals("/api/devices/attention?after=512&quiet=60&state=s1&wait=50", server.takeRequest().getPath());
         // 0.25.6: an answered item's alert stays for the cancel grace (20 s), then the re-check removes it
         assertNotNull(find("item:perm:mac:req-1"));
         StatusBarNotification notice = find("notice:513");

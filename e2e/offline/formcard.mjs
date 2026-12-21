@@ -138,8 +138,8 @@ async function dictate(page, engine, text) {
   }, text);
 }
 
-const SAY = 'Może my przeczytajmy co on chciał. De facto. Bo tego nie widzę';
-const LONG = 'Najpierw wyjaśnij mi dokładnie, o co chodzi klientowi i czego oczekuje, bo z maila nic nie wynika. '.repeat(4);
+const SAY = 'Może przeczytajmy jeszcze raz. Tak naprawdę. Bo tego nie widzę';
+const LONG = 'Najpierw wyjaśnij mi dokładnie, o co chodzi w zadaniu i czego oczekuje, bo z opisu nic nie wynika. '.repeat(4);
 
 for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter(([e]) => !process.env.LONGHALL_OFFLINE_BROWSERS || process.env.LONGHALL_OFFLINE_BROWSERS.split(',').includes(e))) {
   const browser = await type.launch({ headless: true });
@@ -293,7 +293,7 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
 
   await step(engine, '0.28.0: a mail to approve in the option previews is quoted once above the options - headers, paragraphs, a list, line breaks; the options refer to it', async () => {
     const MAIL = 'Do: jordan@example.com\nBCC: contact-group@example.com\nTemat: Re: Support Request\n\nHello Jordan,\n\nthank you for the detailed report. We found the cause and it is on our side: https://status.example.test/10240\n\n- Messenger: fixed today\n- WhatsApp: next week\n\nBest regards\nAlex\nAcme';
-    const FORM = { questions: [{ question: 'Ticket #10240: send this reply from Freshdesk?', header: 'Reply', multiSelect: false, options: [
+    const FORM = { questions: [{ question: 'Ticket #1234: send this reply?', header: 'Reply', multiSelect: false, options: [
       { label: 'Send, keep open (Recommended)', description: 'The reply goes out with BCC.', preview: MAIL }, { label: 'Send and resolve', description: 'The ticket is resolved.', preview: MAIL }, { label: 'Not yet', description: 'Nothing goes out.' }] }] };
     const st = { perms: [request('r-mail-' + engine, 'AskUserQuestion', FORM)], sess: session() };
     const { page, ctx, caught } = await open(browser, st);

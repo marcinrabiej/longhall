@@ -67,7 +67,7 @@ BeforeAll {
       }
       '^--set-default-version 2$' { $m.DefaultVersion = 2; return (& $r 0 '') }
       '^-d (\S+) --exec id -u$' { $d = Find-Distro $Matches[1]; if ($d.Initialised) { return (& $r 0 '1000') } else { return (& $r 0 '0') } }
-      '^-d (\S+) --exec id -un$' { $d = Find-Distro $Matches[1]; if ($d.Initialised) { return (& $r 0 'marcin') } else { return (& $r 0 'root') } }
+      '^-d (\S+) --exec id -un$' { $d = Find-Distro $Matches[1]; if ($d.Initialised) { return (& $r 0 'dev') } else { return (& $r 0 'root') } }
       '^-d \S+ -u root --exec cat /proc/1/comm$' { if ($m.Systemd) { return (& $r 0 'systemd') } else { return (& $r 0 'init') } }
       '^-d \S+ -u root --exec bash -c ' { $m.ConfSystemd = $true; return (& $r 0 'changed') }
       '^--terminate \S+$' { if ($m.ConfSystemd) { $m.Systemd = $true }; return (& $r 0 '') }
@@ -155,8 +155,8 @@ Describe 'get.ps1 parsing helpers' {
   }
   It 'prints the plain one-liner or the scriptblock form with the same options' {
     Get-LhRerunCommand ([pscustomobject]@{ Distro = 'Ubuntu'; WizardArgs = @() }) | Should -Be 'irm https://longhall.ai/install.ps1 | iex'
-    $o = [pscustomobject]@{ Yes = $true; AllowShutdown = $true; Distro = 'Ubuntu-24.04'; NoKeepAlive = $true; WizardArgs = @('hub', '--yes', '--name', "Marcin's PC") }
-    Get-LhRerunCommand $o | Should -Be "& ([scriptblock]::Create((irm https://longhall.ai/install.ps1))) -Yes -AllowShutdown -Distro Ubuntu-24.04 -NoKeepAlive -- hub '--yes' '--name' 'Marcin''s PC'"
+    $o = [pscustomobject]@{ Yes = $true; AllowShutdown = $true; Distro = 'Ubuntu-24.04'; NoKeepAlive = $true; WizardArgs = @('hub', '--yes', '--name', "Alex's PC") }
+    Get-LhRerunCommand $o | Should -Be "& ([scriptblock]::Create((irm https://longhall.ai/install.ps1))) -Yes -AllowShutdown -Distro Ubuntu-24.04 -NoKeepAlive -- hub '--yes' '--name' 'Alex''s PC'"
   }
   It 'builds a hidden keep-alive command that holds one wsl.exe open' {
     $a = Get-LhKeepAliveArgument 'Ubuntu'
@@ -277,7 +277,7 @@ Describe 'get.ps1 decisions' {
     New-Machine -Distros @(@{ Name = 'Ubuntu'; Version = 2; Initialised = $false }) -Interactive $true -Answers @('y', 'n')
     Install-Longhall | Should -Be 'Done'
     $M.Interactive_ | Should -Contain '-d Ubuntu'
-    Get-Out | Should -Match 'Linux user: marcin'
+    Get-Out | Should -Match 'Linux user: dev'
   }
   It 'Ubuntu not initialised and no console: stops with instructions' {
     New-Machine -Distros @(@{ Name = 'Ubuntu'; Version = 2; Initialised = $false })
@@ -311,7 +311,7 @@ Describe 'get.ps1 decisions' {
   It 'turns on lingering for the default user' {
     New-Machine -Linger $false
     Install-Longhall -Yes | Should -Be 'Done'
-    $M.Calls | Should -Contain '-d Ubuntu -u root --exec loginctl enable-linger marcin'
+    $M.Calls | Should -Contain '-d Ubuntu -u root --exec loginctl enable-linger dev'
   }
   It 'everything ready with -Yes: no changes, keep-alive created, bootstrap runs with the arguments' {
     New-Machine

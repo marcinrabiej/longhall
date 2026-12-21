@@ -216,6 +216,15 @@ export interface RoutineSession {
   prompt: { armory: string; path: string };
   /** 0.15.1: environment of the session and steps; pre / post shell steps around the session */
   env?: Record<string, string>; pre?: string | null; post?: string | null; postAlways?: boolean; stepTimeoutMin?: number;
+  /** 0.29.0: after a successful post step the hub sends a message file to this session */
+  deliver?: RoutineDeliver | null;
+}
+/** 0.29.0: target session and message file of a routine's delivery */
+export interface RoutineDeliver { machine: string; sessionId: string; file: string | null; kind: 'result' | 'blocker' | 'question' | 'fyi' }
+/** 0.29.0: the delivery of one run: ok (typed into the session), queued (inbox), none (no file), failed */
+export interface RoutineDeliverRecord {
+  startedAt: string; endedAt?: string | null; status?: 'ok' | 'queued' | 'none' | 'failed' | null; target: string; kind: string;
+  path?: string | null; chars?: number | null; inboxId?: number | null; note?: string | null; error?: string | null;
 }
 /** 0.15.1: one pre / post step of a run (output = the last 8 KB of stdout + stderr) */
 export interface RoutineStep {
@@ -237,7 +246,7 @@ export interface RoutineTemplate {
 }
 
 /** 0.16.26: the parts of a session routine that run outside Claude Code's permission checks (as last approved) */
-export interface RoutineSurface { machine: string; cwd: string; pre: string | null; post: string | null; postAlways: boolean; allowedTools: string[]; env: Record<string, string> }
+export interface RoutineSurface { machine: string; cwd: string; pre: string | null; post: string | null; postAlways: boolean; allowedTools: string[]; env: Record<string, string>; deliver?: RoutineDeliver | null }
 /** 0.16.26: dispatcher changes awaiting the user's approval; `before` = what the user approved (null = never) */
 export interface RoutineApproval { pending: true; changedAt: string; changedBy: string; fields: string[]; before?: RoutineSurface | null }
 
@@ -283,7 +292,7 @@ export interface RoutineRun {
   machine?: string | null; sessionId?: string | null; startedAt?: string | null; endedAt?: string | null;
   promptSha?: string | null; promptSource?: 'file' | 'snapshot' | null; usage?: RoutineRunUsage | null; summary?: string | null;
   /** 0.15.1 */
-  steps?: { pre: RoutineStep | null; post: RoutineStep | null } | null;
+  steps?: { pre: RoutineStep | null; post: RoutineStep | null; deliver?: RoutineDeliverRecord | null } | null;
   /** 0.22.0: e.g. the limit readings of the check (`limits`) */
   data?: { limits?: RoutineRunLimit[]; [k: string]: unknown } | null;
 }

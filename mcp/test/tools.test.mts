@@ -206,7 +206,7 @@ test('renderHistory: async questions remain visible independently of tool acknow
 });
 
 test('0.27.6 sessions create resumeFrom: continues an earlier conversation through the hub (--resume --fork-session)', async () => {
-  const id = 'f0119b5f-df4c-4e26-a0c6-751c00957c01';
+  const id = 'f0100000-df4c-4e26-a0c6-000000000003';
   const r = await call('sessions', { action: 'create', machine: 'hub', cwd: '/home/dev/acme-app', name: 'Order 238 - fixes', resumeFrom: id, prompt: 'Three fixes' });
   assert.ok(!r.isError, text(r));
   assert.deepEqual([last().method, last().path], ['POST', '/api/machines/hub/sessions']);
@@ -516,7 +516,7 @@ test('routines get / run_now / enable / disable: paths, English results, missing
 });
 
 test('routines create / update / delete / preview (0.16.26): body shape, approval reported, confirm hints, schema limits', async () => {
-  const def = { name: 'firms-daily', cron: '0 10-14 * * 1-5', machine: 'claude-remote', cwd: '/home/dev/acme', promptArmory: 'personal', promptContent: '/companies-round daily',
+  const def = { name: 'firms-daily', cron: '0 10-14 * * 1-5', machine: 'server-1', cwd: '/home/dev/acme', promptArmory: 'personal', promptContent: '/companies-round daily',
     model: 'opus', permissionMode: 'auto', allowedTools: ['Read', 'Bash(python3 tools/x.py:*)'], disallowedTools: ['Bash(git push:*)'], env: { EXAMPLEAPP_SCHEDULER_HOST: '0' },
     pre: 'bash tools/due.sh daily || exit 3', post: 'node tools/send.js', postAlways: true, stepTimeoutMin: 5, maxRuntimeMin: 40, maxAgeHours: 80 };
   const pv = await call('routines', { action: 'preview', ...def });
@@ -798,7 +798,7 @@ test('roles list: armory roles with source, extends, chain, permission rules and
 
 test('routines create / update (0.22.0): limitRules and limitRetryHours pass through; schema limits', async () => {
   const rules = [{ limitId: 'anthropic:session', skipAtPct: 70, stopAtPct: 90 }, { limitId: 'anthropic:week:fable', stopAtPct: 95 }];
-  const c = await call('routines', { action: 'create', name: 'limits-daily', cron: '0 6 * * *', machine: 'claude-remote', cwd: '/home/dev/acme', promptArmory: 'personal', limitRules: rules, limitRetryHours: 6 });
+  const c = await call('routines', { action: 'create', name: 'limits-daily', cron: '0 6 * * *', machine: 'server-1', cwd: '/home/dev/acme', promptArmory: 'personal', limitRules: rules, limitRetryHours: 6 });
   assert.ok(!c.isError, text(c));
   assert.deepEqual([last().body.limitRules, last().body.limitRetryHours], [rules, 6]);
   const u = await call('routines', { action: 'update', id: 'support-round', limitRules: null, limitRetryHours: null, confirm: true });
@@ -820,7 +820,7 @@ test('sessions profiles / set_profile (0.24.5): list a machine\'s profiles and s
   const { handleTool } = await import('../src/tools.mjs');
   const reqs: any[] = [];
   const answers: Record<string, any> = {
-    'GET /api/machines/mac/profiles/brief': { machine: 'mac', active: 'default', profiles: [{ id: 'default', name: 'Marcin', isDefault: true }, { id: 'second', name: 'Second', isDefault: false }] },
+    'GET /api/machines/mac/profiles/brief': { machine: 'mac', active: 'default', profiles: [{ id: 'default', name: 'Alex', isDefault: true }, { id: 'second', name: 'Second', isDefault: false }] },
     'POST /api/machines/mac/profiles/active/set': { ok: true, machine: 'mac', active: 'second', was: 'default' },
   };
   const c: any = { async request(method: string, path: string, body?: any) { reqs.push({ method, path, body }); return answers[`${method} ${path}`]; } };
@@ -832,4 +832,18 @@ test('sessions profiles / set_profile (0.24.5): list a machine\'s profiles and s
   assert.deepEqual(reqs[1].body, { id: 'second' });
   assert.equal((await handleTool('sessions', { action: 'set_profile', machine: 'mac' }, c)).isError, true);
   assert.equal((await handleTool('sessions', { action: 'set_profile', machine: 'mac', profile: 'Bad Id' }, c)).isError, true);
+});
+
+test('routines deliver (0.29.0): passed in the session body, null removes it, the schema checks the type; only for session routines', async () => {
+  const deliver = { machine: 'node-2', sessionId: 'dddddddd-0000-0000-0000-000000000004', file: 'out/handoff/{date}-*/message.txt', kind: 'result' as const };
+  const pv = await call('routines', { action: 'preview', name: 'acme-blog', cron: '0 5 * * *', machine: 'server-1', cwd: '/home/dev/acme', promptArmory: 'personal', post: 'bash tools/post.sh', deliver });
+  assert.ok(!pv.isError, text(pv));
+  assert.deepEqual(last().body.session.deliver, deliver);
+  await call('routines', { action: 'update', id: 'support-round', deliver: null, confirm: true });
+  assert.equal(last().body.session.deliver, null);
+  const schema = TOOLS.find(x => x.name === 'routines')!.schema;
+  assert.equal(schema.safeParse({ action: 'update', id: 1, deliver: { ...deliver, kind: 'urgent' } }).success, false);
+  assert.equal(schema.safeParse({ action: 'update', id: 1, deliver: { machine: 'node-2' } }).success, false);
+  const bad = await call('routines', { action: 'update', id: 'test-list', deliver });
+  assert.match(text(bad), /deliver: only for session routines/);
 });

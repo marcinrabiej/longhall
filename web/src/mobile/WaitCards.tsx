@@ -142,7 +142,7 @@ function QuestionCard({ machine, req, env }: { machine: string; req: PermissionR
   const send = (picks: string[]) => env.ask({ title: 'Send this answer?', summary: questions.map((q, i) => `${q.header || q.question} → ${picks[i]}`).join(' · '),
     detail: `${label} · ${machine}\n${questions.map((q, i) => `${q.header || q.question}\n→ ${picks[i]}`).join('\n\n')}`, run: () => env.post(respondPath(machine, req.id), { decision: 'allow', answers: picks }) });
   // 0.26.12 (owner, 6.12): one question with one choice - a tap on an option is the answer, like Claude Code itself
-  // 0.28.0 (owner, 9.12.2026, #10240: a mail was approved with one tap, its text never shown): a form whose options
+  // 0.28.0 (owner, 9.12.2026: a mail was approved with one tap, its text never shown): a form whose options
   // carry a text to read (a preview) shows it and is never answered with one tap
   const hasPreview = questions.some(q => q.options?.some(o => o.preview?.trim()));
   const oneTap = questions.length === 1 && !questions[0].multiSelect && !hasPreview;

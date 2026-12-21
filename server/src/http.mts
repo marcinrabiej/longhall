@@ -52,7 +52,7 @@ export function fmtDate(iso: string, tz: string): string {
 }
 
 const COOKIE = 'longhall_sid';
-export const VERSION = '0.28.8';
+export const VERSION = '0.29.5';
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8',
@@ -696,6 +696,8 @@ export class LonghallServer {
     });
     this.worker = new WorkerService(this.db, H, () => this.inbox);
     H.worker = this.worker;
+    // 0.29.0: a routine's post step delivers its message file to a session (inbox, like a team message)
+    this.routines.deliver = (actor, machine, sid, text, kind) => this.worker.deliverFromRoutine(actor, machine, sid, text, kind);
     // 0.26.18: plan limits for sessions (team MCP) and their threshold alerts - one message, sent like limit-resume's
     this.limitAlerts = new LimitAlerts({
       db: this.db, all: () => this.limits.all() as any,

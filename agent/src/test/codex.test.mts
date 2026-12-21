@@ -209,7 +209,7 @@ test('threads: a rollout listed before its session_meta was complete is read aga
   const h = join(root, 'late-meta-home');
   const dir = join(h, 'sessions', '2026', '11', '27');
   mkdirSync(dir, { recursive: true });
-  const id = '01a21c9c-1c1a-7ac3-9180-6372355fafec';
+  const id = '01a00000-1c1a-7ac3-9180-000000000001';
   const path = join(dir, `rollout-2026-11-27T11-45-22-${id}.jsonl`);
   const line = JSON.stringify({ type: 'session_meta', payload: { id, cwd: '/w/analytics', originator: 'longhall', parent_thread_id: DESKTOP_ID,
     source: { subagent: { thread_spawn: { parent_thread_id: DESKTOP_ID, depth: 1, agent_path: '/root/sum', agent_nickname: 'Ptolemy' } } } } });

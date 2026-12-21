@@ -16,11 +16,9 @@ import { shownName, nameFromText } from '../names';
 import { isAgy, isCodex } from '../codex';
 import { coordinatorState, coordinatorView, loadCoordinator } from '../coordinator';
 import { afterCloseHref, go, parseRoute } from '../router';
+import { countdownKey, expire, secondsLeft, startCountdown, stopCountdown } from '../nameCountdown';
 
 /** Whether Longhall can end this session (only its own longhall-* tmux sessions). */
-/** Seconds after which the post-/clear naming suggestion dismisses itself (keeps the name). */
-const AUTO_KEEP_S = 10;
-
 export const canEnd =(s: SessionNode) => s.state !== 'restarting' && s.managed && !s.adopted && s.state !== 'ended' && ((s.tmux?.session || '').startsWith('longhall-') || (isCodex(s) && codexControl(s)));
 /** 0.16.1: the machine's agent can close, restart and clear Longhall Codex threads */
 /** Whether the agent of the machine holding this session has a feature (agent FEATURES, e.g. codex-control, agy-clear). */
@@ -126,6 +124,13 @@ export function NamePrompt({ machine, session: s, aliases, cleared, onClose }: {
   const [name, setName] = useState('');
   const [touched, setTouched] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  // the suggestion after a /clear disappears by itself 9 s after it first showed (0.14.3, 0.29.1: a wall-clock deadline
+  // kept outside the view - leaving the session or the window does not restart it, and the "keep" goes out even when
+  // the prompt is not on the screen then) = "Keep name", without any dialog; typing or clicking a button stops it
+  const [ckey] = useState(() => countdownKey(machine, s.sessionId, s.cleared?.at));
+  const [cd] = useState(() => cleared ? startCountdown(ckey, () => { if (s.managed) api(sessPath(machine, s.sessionId, '/rename'), { body: { dismiss: true, confirm: false } }).catch(() => {}); }) : null);
+  const [stopped, setStopped] = useState(!cd || cd.stopped);
+  const takeOver = () => { if (stopped) return; stopCountdown(ckey); setStopped(true); };
   useEffect(() => { if (!touched) setName(sug); }, [sug, touched]);
   // 0.15.7: an agent with `rename-queue` takes the name while the session works (applied when the turn ends)
   const queueing = useStore(st => canQueueRename(st.tree.find(m => m.name === machine)?.info));
@@ -152,6 +157,7 @@ export function NamePrompt({ machine, session: s, aliases, cleared, onClose }: {
     }
   };
   const apply = async () => {
+    takeOver();
     const n = name.trim();
     if (!n) return keep();
     // 0.16.1: the prompt closes and the name shows at once (pending " *"); a failure brings a toast and the old name back
@@ -163,27 +169,26 @@ export function NamePrompt({ machine, session: s, aliases, cleared, onClose }: {
     else if (r.queued || r.verified === false) renamedToast(r, n);
   };
   const keep = async () => {
+    takeOver();
     if (!cleared) { onClose?.(); return; }
     setBusy('keep');
     const r = await post({ dismiss: true }, 'Keeping the name');
     setBusy(null);
     if (r) onClose?.();
   };
-  const end = async () => { setBusy('end'); const ok = await endSession(machine, s); setBusy(null); if (ok) onClose?.(); };
+  const end = async () => { takeOver(); setBusy('end'); const ok = await endSession(machine, s); setBusy(null); if (ok) onClose?.(); };
 
-  // the suggestion after a /clear disappears by itself after 10 s (0.14.3) = "Keep name", without any dialog; typing in
-  // the field or clicking a button stops the countdown
-  const [left, setLeft] = useState(cleared ? AUTO_KEEP_S : 0);
-  const auto = cleared && !touched && !busy;
+  const [now, setNow] = useState(() => Date.now());
+  const auto = cleared && !!cd && !stopped && !touched && !busy;
+  const left = cd ? secondsLeft(cd.deadline, now) : 0;
   useEffect(() => {
     if (!auto) return;
-    if (left <= 0) {
-      if (s.managed) api(sessPath(machine, s.sessionId, '/rename'), { body: { dismiss: true, confirm: false } }).catch(() => {});
-      onClose?.();
-      return;
-    }
-    const t = setTimeout(() => setLeft(x => x - 1), 1000);
-    return () => clearTimeout(t);
+    if (left <= 0) { expire(ckey); onClose?.(); return; }
+    // the clock, not a count of ticks: timers of a hidden window are throttled or paused
+    const tick = () => setNow(Date.now());
+    const t = setInterval(tick, 250);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', tick); };
   }, [auto, left]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
@@ -192,7 +197,7 @@ export function NamePrompt({ machine, session: s, aliases, cleared, onClose }: {
       <div className="np-body">
         <div className="np-q">{cleared ? 'Context cleared. What will this session work on now?' : label ? 'Name this session in Longhall' : 'Name this session'}</div>
         <div className="np-row">
-          <input className="input sm" value={name} onChange={e => { setName(e.target.value); setTouched(true); }} placeholder={cleared ? 'e.g. checkout manual tests (optional)' : 'what this session works on'} data-testid="name-input"
+          <input className="input sm" value={name} onChange={e => { setName(e.target.value); setTouched(true); takeOver(); }} placeholder={cleared ? 'e.g. checkout manual tests (optional)' : 'what this session works on'} data-testid="name-input"
             onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); if (!busy) apply(); } if (e.key === 'Escape') { e.preventDefault(); if (cleared) { if (!busy) keep(); } else onClose?.(); } }} ref={inp} />
           <button className="btn sm primary" disabled={!!busy || !name.trim() || (!label && working && !isAgy(s) && !isCodex(s))} onClick={apply} data-testid="name-apply" title={label ? 'Changes the name shown in Longhall' : working && !isAgy(s) && !isCodex(s) ? 'Naming works when the session is idle' : isAgy(s) ? 'Changes the Longhall name of this session' : isCodex(s) ? 'Renames the Codex thread' : 'Types /rename <name> in the session'}>{busy === 'name' ? <span className="spinner" /> : null} Name session</button>
           {cleared ? <button className="btn sm" disabled={!!busy} onClick={keep} data-testid="name-keep">Keep name{auto ? <span className="faint" data-testid="name-countdown"> ({left}s)</span> : null}</button>

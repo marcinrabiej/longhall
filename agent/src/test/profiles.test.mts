@@ -16,7 +16,7 @@ writeFileSync(join(H, '.claude', 'CLAUDE.md'), '# rules');
 mkdirSync(join(H, '.codex', 'sessions'), { recursive: true });
 writeFileSync(join(H, '.codex', 'config.toml'), 'model = "x"\n');
 writeFileSync(join(H, '.codex', 'auth.json'), '{"secret":1}');
-writeFileSync(join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'marcin@example.com' }, mcpServers: { longhall: { command: 'node' } }, diffSidebarOpen: false, projects: { '/w/app': { hasTrustDialogAccepted: true, allowedTools: ['x'] }, '/w/other': {} } }));
+writeFileSync(join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'alex@example.com' }, mcpServers: { longhall: { command: 'node' } }, diffSidebarOpen: false, projects: { '/w/app': { hasTrustDialogAccepted: true, allowedTools: ['x'] }, '/w/other': {} } }));
 
 const P = await import('../profiles.mjs');
 
@@ -31,8 +31,8 @@ test('the default profile is always there and sets nothing; a new profile gets a
   assert.throws(() => P.createProfile(''), /name/);
   assert.equal(P.slugFor('Default', new Set()), 'profile', 'never the default id');
   assert.throws(() => P.createProfile('default'), /exists/);
-  P.renameProfile('default', 'Marcin');
-  assert.equal(P.listProfiles()[0].name, 'Marcin');
+  P.renameProfile('default', 'Alex');
+  assert.equal(P.listProfiles()[0].name, 'Alex');
 });
 
 test('a profile folder shares settings, skills, transcripts and Codex config by links; logins stay its own', () => {

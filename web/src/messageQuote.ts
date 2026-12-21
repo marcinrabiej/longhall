@@ -1,4 +1,4 @@
-// 0.28.0 (owner, 9.12.2026: at #10240 the mail to approve was in the form's option preview, but the phone showed no
+// 0.28.0 (owner, 9.12.2026: the mail to approve was in the form's option preview, but the phone showed no
 // previews and the desktop showed it as raw monospace text): a preview that is a message - header lines (To / Subject,
 // Polish Do / Temat, CC, BCC, Attachments...) then the text - is shown as a formatted quote above the options.
 

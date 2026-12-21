@@ -132,3 +132,55 @@ test('0.27.7 file preview: films and sound - any size, read in parts up to MAX_R
   // the whole file (download) keeps the limit
   assert.throws(() => readSessionFile(join(dev, 'promo.mp4'), roots, true), /too large/);
 });
+
+test('0.29.2 file preview: the agents configuration, without login files, secret values masked', () => {
+  const { h, roots } = home();
+  const claude = join(h, '.claude');
+  mkdirSync(join(claude, 'skills', 'demo'), { recursive: true });
+  mkdirSync(join(claude, 'projects', '-w-app'), { recursive: true });
+  mkdirSync(join(h, '.codex'), { recursive: true });
+  mkdirSync(join(h, '.gemini', 'tool-cli'), { recursive: true });
+  mkdirSync(join(h, '.local', 'share', 'longhall', 'profiles', 'work', 'claude'), { recursive: true });
+  writeFileSync(join(claude, 'settings.json'), '{\n  "env": { "ACME_API_KEY": "sk-123", "MODE": "fast", "ACME_TOKEN_FILE": "/w/token.txt" },\n  "model": "x"\n}\n');
+  writeFileSync(join(claude, 'settings.json.bak-2026-01-01'), '{ "env": { "PASSWORD": "hunter2" } }');
+  writeFileSync(join(claude, 'CLAUDE.md'), '# Rules\n');
+  writeFileSync(join(claude, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  writeFileSync(join(claude, 'projects', '-w-app', 's1.jsonl'), '{"type":"user","message":"the config is {\\"auth_token\\": \\"abc\\", \\"name\\": \\"Alex\\"}","usage":{"input_tokens":12}}\n');
+  writeFileSync(join(claude, '.credentials.json'), '{}');
+  writeFileSync(join(h, '.claude.json'), '{ "primaryApiKey": "sk-9", "userID": "u1" }');
+  writeFileSync(join(h, '.codex', 'config.toml'), 'model = "m"\n[mcp_servers.acme]\nenv = { ACME_TOKEN = "t-1", REGION = "eu" }\n');
+  writeFileSync(join(h, '.codex', 'auth.json'), '{}');
+  writeFileSync(join(h, '.gemini', 'GEMINI.md'), '# G\n');
+  writeFileSync(join(h, '.gemini', 'tool-cli', 'oauth_creds.json'), '{}');
+  writeFileSync(join(h, '.gemini', 'tool-cli', 'tool-oauth-token'), 't');
+  writeFileSync(join(h, '.local', 'share', 'longhall', 'profiles', 'work', 'claude', '.claude.json'), '{ "oauthAccount": { "emailAddress": "alex@example.com" } }');
+  const text = (p: string) => Buffer.from(readSessionFile(p, roots, true).data!, 'base64').toString('utf8');
+
+  const settings = text('~/.claude/settings.json');
+  assert.match(settings, /"ACME_API_KEY": "••••"/);
+  assert.match(settings, /"MODE": "fast"/);
+  assert.match(settings, /"ACME_TOKEN_FILE": "\/w\/token\.txt"/, 'the path to a token file is not a secret');
+  assert.ok(!settings.includes('sk-123'));
+  assert.equal(readSessionFile('~/.claude/settings.json.bak-2026-01-01', roots, false).kind, 'text', 'a backup reads as the file it copies');
+  assert.ok(!text('~/.claude/settings.json.bak-2026-01-01').includes('hunter2'));
+  assert.equal(text('~/.claude/CLAUDE.md'), '# Rules\n');
+  assert.equal(text('~/.claude/skills/demo/SKILL.md'), '# Demo\n');
+  const transcript = text('~/.claude/projects/-w-app/s1.jsonl');
+  assert.ok(!transcript.includes('abc'), 'JSON quoted inside a transcript line');
+  assert.match(transcript, /Alex/);
+  assert.match(transcript, /"input_tokens":12/, 'numbers are not secrets');
+  const cj = text('~/.claude.json');
+  assert.ok(!cj.includes('sk-9'));
+  assert.match(cj, /"userID": "u1"/);
+  const toml = text('~/.codex/config.toml');
+  assert.match(toml, /ACME_TOKEN = "••••"/);
+  assert.match(toml, /REGION = "eu"/);
+  assert.match(toml, /model = "m"/);
+  assert.equal(text('~/.gemini/GEMINI.md'), '# G\n');
+  assert.match(text('~/.local/share/longhall/profiles/work/claude/.claude.json'), /alex@example\.com/);
+  for (const p of ['~/.claude/.credentials.json', '~/.codex/auth.json', '~/.gemini/tool-cli/oauth_creds.json', '~/.gemini/tool-cli/tool-oauth-token'])
+    assert.throws(() => readSessionFile(p, roots, false), /not shown/, p);
+  // a working file is never masked
+  writeFileSync(join(h, 'dev', 'app', 'fixture.json'), '{ "api_key": "visible-in-the-project" }');
+  assert.match(text('fixture.json'), /visible-in-the-project/);
+});
