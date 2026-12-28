@@ -4,7 +4,7 @@ import UserNotifications
 
 /// The menu bar icon: the Longhall hall mark (HallMark). All well = the plain template mark, which follows the menu bar's
 /// look; otherwise the mark is dimmed and gets a dot: red when the hub is out of reach (no network, tunnel down), orange
-/// when the hub's server or the agent is down. Still checking = dimmed, no dot.
+/// when the hub's server or the agent is down or the hub answers slowly. Still checking = dimmed, no dot.
 enum StatusIcon {
     static func image(for state: Overall?) -> NSImage {
         let size = NSSize(width: 18, height: 18)
@@ -21,7 +21,7 @@ enum StatusIcon {
             ctx.saveGState(); ctx.setAlpha(state == nil ? 0.45 : 0.6); ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             drawMark(r, color: .labelColor)
             ctx.endTransparencyLayer(); ctx.restoreGState()
-            if let state { drawBadge(r, color: (state == .agentDown || state == .hubServerDown) ? .systemOrange : .systemRed) }
+            if let state { drawBadge(r, color: (state == .agentDown || state == .hubServerDown || state == .slow) ? .systemOrange : .systemRed) }
             return true
         }
         img.accessibilityDescription = "Longhall: \(state?.rawValue ?? "checking")"
@@ -31,7 +31,7 @@ enum StatusIcon {
     static func dot(_ o: Overall) -> String {
         switch o {
         case .ok: return "●"
-        case .agentDown, .hubServerDown: return "◐"
+        case .agentDown, .hubServerDown, .slow: return "◐"
         default: return "○"
         }
     }

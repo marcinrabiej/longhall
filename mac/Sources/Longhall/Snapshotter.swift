@@ -67,7 +67,7 @@ final class Snapshotter {
 
     /// The menu bar icon in every state, on a light and a dark bar, 4x.
     private func shootIcons() {
-        let states: [Overall?] = [.ok, .offline, .tunnelDown, .hubServerDown, .agentDown, nil]
+        let states: [Overall?] = [.ok, .slow, .offline, .tunnelDown, .hubServerDown, .agentDown, nil]
         let scale: CGFloat = 4, cell: CGFloat = 26
         let size = NSSize(width: cell * CGFloat(states.count) * scale, height: cell * 2 * scale)
         let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
@@ -93,7 +93,7 @@ final class Snapshotter {
             }
         }
         NSGraphicsContext.restoreGraphicsState()
-        if let d = rep.representation(using: .png, properties: [:]) { try? d.write(to: dir.appendingPathComponent("menubar-icons.png")); report("wrote menubar-icons.png (ok, offline, tunnelDown, hubServerDown, agentDown, checking)") }
+        if let d = rep.representation(using: .png, properties: [:]) { try? d.write(to: dir.appendingPathComponent("menubar-icons.png")); report("wrote menubar-icons.png (ok, slow, offline, tunnelDown, hubServerDown, agentDown, checking)") }
     }
 
     private func shootAbout() {

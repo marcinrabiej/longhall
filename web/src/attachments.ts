@@ -3,10 +3,16 @@
 // (the same key as the text draft); an image's object URL is revoked only when the image is removed or sent, never
 // when the composer unmounts. A copy goes to IndexedDB, so a page reload keeps them too (best effort: every access is
 // wrapped in try/catch, a browser without IndexedDB or a private window just keeps them in memory).
+// An image of a message on its way is marked `sending`: it leaves the input box at once, like the text, and stays in
+// the store and in the stored copy until the send is acknowledged (a refused send shows it again; a reload during the
+// send brings it back as a draft).
 // Pure core with injected URL functions and storage backend (tests: web/test/attachments.test.ts).
 
 /** Image attached in the composer (0.14.1): pasted or dropped; uploaded to the session's machine on send. */
-export interface Att { id: number; blob: Blob; url: string; mediaType: string }
+export interface Att { id: number; blob: Blob; url: string; mediaType: string; /** part of a message on its way: kept, not shown in the input box */ sending?: boolean }
+
+/** The images the input box shows and the next message takes: those not on their way with an earlier message. */
+export const draftAtts = (atts: Att[]): Att[] => (atts.some(a => a.sending) ? atts.filter(a => !a.sending) : atts);
 
 /** What the backend stores per key: the images in order, without ids and URLs (both are per page load). */
 export interface StoredAtt { blob: Blob; mediaType: string }
@@ -38,6 +44,8 @@ export interface AttStore {
   add(key: string, files: { blob: Blob; mediaType: string }[]): Att[];
   /** removes one image and revokes its URL */
   remove(key: string, id: number): Att[];
+  /** a send started (`sending` true) or was refused (false): the images stay in the store and in the stored copy */
+  mark(key: string, ids: number[], sending: boolean): Att[];
   /** sending: empties the key and hands the images over (URLs stay valid until `release` or `restore`) */
   take(key: string): Att[];
   /** a failed send: the images go back in front of anything added meanwhile */
@@ -97,6 +105,13 @@ export function createAttStore(o: AttStoreOptions): AttStore {
       if (!x) return cur;
       try { o.revokeUrl(x.url); } catch { /* already gone */ }
       return setList(key, cur.filter(a => a.id !== id));
+    },
+    mark(key, ids, sending) {
+      const cur = get(key);
+      if (!cur.some(a => ids.includes(a.id) && !!a.sending !== sending)) return cur;
+      lists.set(key, cur.map(a => (ids.includes(a.id) ? { ...a, sending } : a)));
+      emit();
+      return get(key);
     },
     take(key) {
       const cur = get(key);

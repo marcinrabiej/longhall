@@ -6,7 +6,7 @@ import { request as httpRequest } from 'node:http';
 import { gunzipSync } from 'node:zlib';
 import { Db } from '../src/db.mjs';
 import { Devices, LAST_USED_EVERY_MS } from '../src/devices.mjs';
-import { acceptsGzip } from '../src/http.mjs';
+import { acceptsGzip, sendJson } from '../src/http.mjs';
 import { treeVersion } from '../src/tree.mjs';
 import { mobileFixture, MOBILE_TEST_TOKEN } from './mobile-fixture.mjs';
 
@@ -43,6 +43,35 @@ test('acceptsGzip reads names and q-values', () => {
   assert.equal(acceptsGzip('deflate'), false);
   assert.equal(acceptsGzip(undefined), false);
   assert.equal(acceptsGzip('x-gzip-like'), false);
+});
+
+test('0.29.8: an unchanged GET answer is not sent again to a client that names the one it holds (ETag, 304)', async () => {
+  const { createServer } = await import('node:http');
+  let body: any = { rows: Array.from({ length: 200 }, (_, i) => ({ id: i, title: `Order ${i}` })) };
+  const srv = createServer((req, res) => { void sendJson(req, res, req.url === '/missing' ? 404 : 200, req.url === '/small' ? { ok: true } : body); });
+  await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()));
+  const base = `http://127.0.0.1:${(srv.address() as any).port}`;
+  try {
+    const first = await raw(base, '/list', { 'accept-encoding': 'gzip' });
+    assert.equal(first.status, 200);
+    assert.match(String(first.headers.etag), /^"[\w-]{22}"$/);
+    assert.equal(first.headers['cache-control'], 'no-store');
+    const again = await raw(base, '/list', { 'accept-encoding': 'gzip', 'if-none-match': String(first.headers.etag) });
+    assert.equal(again.status, 304);
+    assert.equal(again.body.length, 0);
+    assert.equal(again.headers.etag, first.headers.etag);
+    // the tag is of the JSON, not of its encoding: the same with and without gzip
+    assert.equal((await raw(base, '/list', {})).headers.etag, first.headers.etag);
+    assert.equal((await raw(base, '/list', { 'if-none-match': '"another"' })).status, 200);
+    // a changed answer is sent whole, with a new tag
+    body = { rows: [...body.rows, { id: 200, title: 'Order 200' }] };
+    const changed = await raw(base, '/list', { 'if-none-match': String(first.headers.etag) });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.etag, first.headers.etag);
+    // tiny answers and errors carry no tag
+    assert.equal((await raw(base, '/small', {})).headers.etag, undefined);
+    assert.equal((await raw(base, '/missing', {})).headers.etag, undefined);
+  } finally { srv.close(); }
 });
 
 test('JSON answers: gzipped by header and size, identical after gunzip', async () => {

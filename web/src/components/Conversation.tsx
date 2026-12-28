@@ -6,7 +6,7 @@ import { api, sessPath } from '../api';
 import { subscribeEntries, resubscribe, toast, useStore } from '../store';
 import { behind, newestAt, FOLLOW_CHECK_MS } from '../follow';
 import { Markdown } from './Markdown';
-import { ToolCall, ImageThumb, Collapsible, ToolCtx } from './ToolCall';
+import { ToolCall, ImageThumb, Collapsible, ToolCtx, toolSummary } from './ToolCall';
 import { LinkedText } from './LinkedText';
 import { QuestionFields, type PanelQuestion } from './QuestionFields';
 import { askedAnswer } from '../askedAnswer';
@@ -19,7 +19,7 @@ import { parseCrossSession, senderLabel, bodyPreview, relayIndex, relayedOf, typ
 const RelayCtx = createContext<Map<string, Relayed> | null>(null);
 import { href } from '../router';
 import { isCodex, isAgy } from '../codex';
-import { same, groupSummary, groupStatus, errorsLabel, SEND_FILE, type Row, type Seg } from '../fold';
+import { same, groupSummary, groupStatus, errorsLabel, runningCall, fmtElapsed, toolDisplayName, SEND_FILE, type Row, type Seg } from '../fold';
 import { windowStart, revealEarlier, newWindow, REVEAL } from '../convWindow';
 import { buildConversation, type ConvBuild } from '../convBuild';
 
@@ -78,6 +78,14 @@ function idsOf(x: Row | Seg): string[] {
 }
 const sameResults = (ids: string[], a: Results, b: Results) => a === b || ids.every(id => { const x = a.get(id), y = b.get(id); return x === y || (!!x && !!y && x.b === y.b && x.line === y.line); });
 
+/** 0.29.6: running time since `since`, ticking every second. */
+function Elapsed({ since }: { since: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t); }, []);
+  const at = Date.parse(since);
+  return Number.isFinite(at) ? <span className="tgtime" data-testid="tool-group-elapsed">{fmtElapsed(now - at)}</span> : null;
+}
+
 /**
  * Tool call group (0.7.0): one collapsed line "7 tool calls: Bash ×5, Read ×2" with the error count and a working
  * marker; expanded it shows the individual (still collapsed) calls and the thinking between them.
@@ -86,6 +94,9 @@ const sameResults = (ids: string[], a: Results, b: Results) => a === b || ids.ev
 const ToolGroup = memo(function ToolGroup({ seg, results, ctx, running }: { seg: Extract<Seg, { kind: 'tools' }>; results: Results; ctx: ToolCtx; running: boolean }) {
   const [open, setOpen] = useState(false);
   const st = groupStatus(seg.calls, results);
+  // 0.29.6: the call in progress stands in the folded line from its start, with its running time
+  const now = running && st.pending > 0 ? runningCall(seg.calls, results) : null;
+  const nowSum = now ? toolSummary(now.b.name, now.b.input) : '';
   return (
     <div className={`tgroup${open ? ' open' : ''}`} data-testid="tool-group" data-calls={seg.calls.length} data-errors={st.errors}>
       <div className="tgroup-head" onClick={() => setOpen(!open)} role="button" aria-expanded={open}>
@@ -93,6 +104,8 @@ const ToolGroup = memo(function ToolGroup({ seg, results, ctx, running }: { seg:
         <Layers size={14} className="ticon" />
         <span className="tgsum">{groupSummary(seg.calls)}</span>
         {st.errors > 0 && <span className="tgerr" data-testid="tool-group-errors"><XCircle size={12} /> {errorsLabel(st.errors)}</span>}
+        {now && <span className="tgnow" data-testid="tool-group-now" title={nowSum}>{toolDisplayName(now.b.name)}{nowSum ? `: ${nowSum}` : ''}</span>}
+        {now?.time && <Elapsed since={now.time} />}
         {running && st.pending > 0 && <span className="spinner" />}
       </div>
       {open && <div className="tgroup-body">

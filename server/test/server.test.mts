@@ -15,6 +15,7 @@ import { LineBuffer } from '../src/lines.mjs';
 import { buildDirs } from '../src/tree.mjs';
 import type { ServerConfig } from '../src/config.mjs';
 import { loadWeights } from '../src/usage.mjs';
+import { applyMachineDelta } from '../../shared/treedelta.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));            // build/server/test
 const collectorDir = join(here, '..', '..', '..', '..', 'collector'); // <repo>/collector
@@ -284,6 +285,47 @@ test('WebSocket: hello with the tree, transcript subscription, notifications, pe
   await until(() => fa.calls.some(c => c.method === 'sessions.unsubscribe' && c.params.sessionId === M));
 });
 
+test('0.29.8: WebSocket machine deltas - opt-in, a plain socket keeps full frames, applied deltas equal the full node, resync', async () => {
+  const open = () => { const ws = new WebSocket(base.replace('http', 'ws') + '/api/ws', { headers: auth } as any); const msgs: any[] = []; ws.onmessage = e => msgs.push(JSON.parse(String(e.data))); return { ws, msgs }; };
+  const plain = open(), dl = open();
+  await until(() => plain.msgs.some(m => m.type === 'hello') && dl.msgs.some(m => m.type === 'hello'));
+  assert.ok(!('revs' in plain.msgs[0]));
+  dl.ws.send(JSON.stringify({ type: 'deltas' }));
+  await until(() => dl.msgs.some(m => m.type === 'deltas'));
+  // the client side: the hello node, then every full node or applied delta at the revision it holds
+  let held: any = dl.msgs.find(m => m.type === 'hello').tree.find((x: any) => x.name === 'fake'), rev: number | undefined = dl.msgs.find(m => m.type === 'deltas').revs.fake;
+  let seen = dl.msgs.length, deltas = 0;
+  const follow = () => {
+    for (const m of dl.msgs.slice(seen)) {
+      if (m.type === 'machine' && m.machine.name === 'fake') { held = m.machine; rev = m.rev; assert.equal(typeof m.rev, 'number'); }
+      if (m.type === 'machine.delta') { assert.equal(m.base, rev); held = applyMachineDelta(held, m); rev = m.rev; deltas++; assert.ok(held); }
+    }
+    seen = dl.msgs.length;
+  };
+  const lastPlain = () => plain.msgs.filter(m => m.type === 'machine' && m.machine.name === 'fake').pop()?.machine;
+  const req = { id: 'p10', sessionId: M, event: 'PermissionRequest', toolName: 'Bash', toolInput: { command: 'ls' }, suggestions: [], createdAt: 'x', expiresAt: 'y' };
+  fa.perms = [req];
+  fa.notify('permission.request', req);
+  await until(() => lastPlain()?.permissions.length === 1 && dl.msgs.some(m => (m.type === 'machine.delta' || m.type === 'machine') && (m.node || m.machine).permissions?.length === 1));
+  follow();
+  assert.deepEqual(held, lastPlain());
+  fa.perms = [];
+  fa.notify('permission.resolved', { id: 'p10', decision: 'allow', by: 'cli', sessionId: M });
+  await until(() => lastPlain()?.permissions.length === 0 && dl.msgs.slice(seen).some(m => (m.type === 'machine.delta' || m.type === 'machine') && (m.node || m.machine).permissions?.length === 0));
+  await sleep(100);
+  follow();
+  assert.deepEqual(held, lastPlain());
+  assert.ok(deltas >= 1, 'at least one change came as a delta');
+  assert.ok(!plain.msgs.some(m => m.type === 'machine.delta' || m.type === 'deltas' || (m.type === 'machine' && 'rev' in m)));
+  // a client that cannot apply a delta asks for the node of the current revision
+  dl.ws.send(JSON.stringify({ type: 'resync', machine: 'fake' }));
+  await until(() => dl.msgs.slice(seen).some(m => m.type === 'machine'));
+  const full = dl.msgs.slice(seen).find(m => m.type === 'machine');
+  assert.equal(full.rev, rev);
+  assert.deepEqual(full.machine.dirs, held.dirs);
+  plain.ws.close(); dl.ws.close();
+});
+
 test('offline machine: tree with last seen sessions (stale), back online', async () => {
   await fa.stop();
   await until(() => hub.get('fake').conn.status === 'offline');
@@ -296,6 +338,27 @@ test('offline machine: tree with last seen sessions (stale), back online', async
   assert.equal((await post(`/api/machines/fake/sessions/${M}/send`, { text: 'x' })).status, 503);
   await fa.start();
   await until(() => hub.get('fake').conn.status === 'online', 5000);
+});
+
+test('0.29.8: two missed pings in a row keep the connection, the third closes it', async () => {
+  const fa = new FakeAgent();
+  fa.info = { name: 'fake', host: 'h', platform: 'linux', claudeVersion: 'x', agentVersion: '0.29.8' };
+  await fa.start();
+  const c = new AgentConnection({ name: 'fake', type: 'local', socket: fa.sock }, { reconnectMinMs: 5000, reconnectMaxMs: 5000, pingMs: 200, pingTimeoutMs: 150 });
+  const statuses: string[] = [];
+  c.on('status', s => statuses.push(s));
+  c.start();
+  await until(() => c.status === 'online');
+  // a link that swallows two pings and then carries on
+  let swallowed = 0;
+  fa.handlers['ping'] = async () => (swallowed++ < 2 ? new Promise(() => {}) : { pong: true });
+  await until(() => swallowed >= 4, 3000);
+  assert.equal(statuses.includes('offline'), false, 'two missed pings keep the connection');
+  // a silent agent: the third miss in a row closes it
+  fa.handlers['ping'] = async () => new Promise(() => {});
+  await until(() => c.status === 'offline', 3000);
+  assert.match(c.lastError || '', /ping: .*\(3 times in a row\)/);
+  c.stop(); await fa.stop();
 });
 
 test('0.16.12: one missed ping does not break the connection; a write call cut off by a broken connection gets its result after the reconnect', async () => {

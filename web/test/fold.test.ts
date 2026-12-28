@@ -1,7 +1,7 @@
 // Folding tool calls into groups (0.7.0). Run: npm test (node --test, Node 23.6+ strips the types).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { foldItems, foldParts, groupSummary, groupStatus, plural, errorsLabel } from '../src/fold.ts';
+import { foldItems, foldParts, groupSummary, groupStatus, plural, errorsLabel, runningCall, fmtElapsed } from '../src/fold.ts';
 
 let line = 0;
 const text = (t: string) => ({ b: { kind: 'text', text: t }, line: ++line });
@@ -100,4 +100,15 @@ test('0.18.24: SendUserFile stands on its own (caption and images), not in the t
   ];
   const segs = foldParts(parts);
   assert.deepEqual(segs.map(s => s.kind === 'tools' ? `tools:${s.calls.length}` : (s.part.b as any).name), ['tools:2', 'SendUserFile', 'tools:1']);
+});
+
+test('0.29.6: the call still running in a group and its running time', () => {
+  const calls = [{ b: { id: 'a' } }, { b: { id: 'b' } }, { b: { id: 'c' } }];
+  assert.equal(runningCall(calls, new Map([['a', 1], ['b', 1]]))?.b.id, 'c');
+  assert.equal(runningCall(calls, new Map([['a', 1], ['c', 1]]))?.b.id, 'b');
+  assert.equal(runningCall(calls, new Map([['a', 1], ['b', 1], ['c', 1]])), null);
+  assert.equal(fmtElapsed(8400), '8 s');
+  assert.equal(fmtElapsed(125_000), '2:05');
+  assert.equal(fmtElapsed(3_725_000), '1:02:05');
+  assert.equal(fmtElapsed(-50), '0 s');
 });

@@ -53,11 +53,15 @@ func parseISO(_ s: String) -> Date? {
 /// What answers on the local panel port (GET /api/health).
 public enum PanelProbe: Equatable {
     case hub(version: String?)   // the hub's server answered
+    case hubSlow(version: String?) // it answered, but only after more than `slowAfter` seconds: a link that loses packets or is busy
     case tunnelDown              // the tunnel's panel proxy answered for it: the ssh forward is down (503, X-Longhall-Tunnel: down)
     case hubServerDown           // the tunnel is up but the hub's server does not answer (502, X-Longhall-Tunnel: up)
     case unreachable(String)     // nothing answers on the port (old tunnel script without the proxy, or the tunnel is not running)
 
-    public static func classify(status: Int?, tunnelHeader: String?, body: Data?, error: String?) -> PanelProbe {
+    /// An answer that takes longer than this is a slow link, not a broken one.
+    public static let slowAfter: TimeInterval = 4
+
+    public static func classify(status: Int?, tunnelHeader: String?, body: Data?, error: String?, seconds: TimeInterval = 0) -> PanelProbe {
         guard let status else { return .unreachable(error ?? "no answer") }
         switch tunnelHeader?.lowercased() {
         case "down": return .tunnelDown
@@ -66,20 +70,42 @@ public enum PanelProbe: Equatable {
         }
         var version: String?
         if let body, let o = try? JSONSerialization.jsonObject(with: body) as? [String: Any] { version = o["version"] as? String }
-        return .hub(version: version)
+        return seconds > slowAfter ? .hubSlow(version: version) : .hub(version: version)
     }
 
-    public var hubReachable: Bool { if case .hub = self { return true }; return false }
+    public var hubReachable: Bool {
+        switch self {
+        case .hub, .hubSlow: return true
+        default: return false
+        }
+    }
+    public var isSlow: Bool { if case .hubSlow = self { return true }; return false }
+    public var version: String? {
+        switch self {
+        case .hub(let v), .hubSlow(let v): return v
+        default: return nil
+        }
+    }
 }
 
 /// 0.26.25 (owner, 7.12: the panel "disconnected" three times a minute on a good network): a single look at the panel
 /// that fails or takes over 4 s while the tunnel script says "up" keeps the last good answer; the second one in a row
 /// counts. A busy ssh connection stalled requests for 2-8 s and the window covered and reloaded the panel each time.
+///
+/// A look with no answer at all (a timeout) is forgiven `patience` times in a row while the tunnel script says "up":
+/// after the first one the app looks with `PanelProber.patientTimeout`, so an answer that needs 4-15 s on a link that
+/// loses packets counts as an answer (`hubSlow`) and the panel stays open. The tunnel script notices a dead connection
+/// by itself (ServerAlive) and then says so: that is taken at once, as before.
 public enum PanelDebounce {
+    public static let patience = 2
+
     /// The probe to assess and the misses so far.
     public static func effective(_ p: PanelProbe, previous: PanelProbe?, misses: Int, tunnelState: String?) -> (probe: PanelProbe, misses: Int) {
         if p.hubReachable { return (p, 0) }
-        if let previous, previous.hubReachable, misses == 0, tunnelState == "up" { return (previous, 1) }
+        if let previous, previous.hubReachable, tunnelState == "up" {
+            if misses == 0 { return (previous, 1) }
+            if case .unreachable = p, misses < patience { return (.hubSlow(version: previous.version), misses + 1) }
+        }
         return (p, misses + 1)
     }
 }
@@ -112,7 +138,7 @@ public enum HubHealth: String, Equatable {
 }
 
 public enum Overall: String, Equatable {
-    case ok, offline, tunnelDown, hubServerDown, agentDown
+    case ok, slow, offline, tunnelDown, hubServerDown, agentDown
 }
 
 public struct Assessment: Equatable {
@@ -138,7 +164,7 @@ public enum Assessor {
         let agentOK = o.agent.isOK
         let overall: Overall
         switch hub {
-        case .reachable: overall = agentOK ? .ok : .agentDown
+        case .reachable: overall = !agentOK ? .agentDown : (o.panel.isSlow ? .slow : .ok)
         case .offline: overall = .offline
         case .tunnelDown: overall = .tunnelDown
         case .hubServerDown: overall = .hubServerDown
@@ -151,6 +177,10 @@ public enum Assessor {
                 headline = o.agentRunning ? "The agent on this Mac does not answer" : "The agent on this Mac is not running"
                 if case .down(let why) = o.agent { detail = why }
                 action = o.agentRunning ? "Waiting for it to answer; Restart agent starts it again." : "It starts again by itself in a few seconds."
+            } else if o.panel.isSlow {
+                headline = "The hub answers slowly"
+                detail = "The tunnel is up, but an answer took more than \(Int(PanelProbe.slowAfter)) s: the connection loses packets or is busy."
+                action = "The panel stays open and may lag."
             }
         case .offline:
             headline = "This Mac has no network"

@@ -64,7 +64,7 @@ async function open(browser, st) {
   const push = () => wsPeer?.send(JSON.stringify({ type: 'machine', machine: machine(st.perms, st.sess, st.features, st.over) }));
   await page.routeWebSocket(/\/api\/ws/, ws => {
     wsPeer = ws;
-    ws.onMessage(() => {});
+    ws.onMessage(m => st.onWs?.(JSON.parse(String(m)), ws)); // what the panel sends on the live connection (0.29.8: deltas, resync)
     ws.send(JSON.stringify({ type: 'hello', tree: [machine(st.perms, st.sess, st.features, st.over)] }));
   });
   await page.route(/\/api\//, async route => {
@@ -144,6 +144,31 @@ const LONG = 'Najpierw wyjaśnij mi dokładnie, o co chodzi w zadaniu i czego oc
 for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter(([e]) => !process.env.LONGHALL_OFFLINE_BROWSERS || process.env.LONGHALL_OFFLINE_BROWSERS.split(',').includes(e))) {
   const browser = await type.launch({ headless: true });
   console.log(`${engine} ${browser.version()}`);
+
+  await step(engine, '0.29.8: machine changes as deltas - one on the held revision shows, one on another revision asks for the whole node, the next delta applies again', async () => {
+    const sent = [];
+    const named = name => machine([], session({ state: 'idle', name }));
+    const st = { perms: [], sess: session({ state: 'idle' }), onWs: (m, ws) => {
+      sent.push(m.type);
+      if (m.type === 'deltas') ws.send(JSON.stringify({ type: 'deltas', revs: { [M]: 1 } }));
+      if (m.type === 'resync') ws.send(JSON.stringify({ type: 'machine', machine: named('after-resync'), rev: 9 }));
+    } };
+    const { page, ctx, event } = await open(browser, st);
+    try {
+      const title = page.getByTestId('session-title');
+      await title.waitFor();
+      for (let i = 0; i < 50 && !sent.includes('deltas'); i++) await page.waitForTimeout(100);
+      assert.ok(sent.includes('deltas'), 'the panel opts in to deltas after the hello');
+      const delta = (name, base, rev) => { const { dirs, ...node } = named(name); event({ type: 'machine.delta', name: M, base, rev, node, dirs: { [dirs[0].path]: dirs[0] } }); };
+      delta('renamed-by-delta', 1, 2);
+      await page.waitForFunction(() => document.querySelector('[data-testid="session-title"]')?.textContent?.includes('renamed-by-delta'));
+      delta('must-not-show', 7, 8); // not the revision the panel holds
+      await page.waitForFunction(() => document.querySelector('[data-testid="session-title"]')?.textContent?.includes('after-resync'));
+      assert.equal(sent.filter(t => t === 'resync').length, 1, 'one resync');
+      delta('delta-after-resync', 9, 10);
+      await page.waitForFunction(() => document.querySelector('[data-testid="session-title"]')?.textContent?.includes('delta-after-resync'));
+    } finally { await ctx.close(); }
+  });
 
   for (const [tool, managed] of [['claude', true], ['codex', true], ['antigravity', true], ['codex', false]]) {
     await step(engine, `rename from the session title: ${tool}, managed=${managed}`, async () => {

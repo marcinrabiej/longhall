@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import type { MachineNode, Entry, Order, Notice } from './types';
 import { api, sessPath } from './api';
 import { presentRestarts } from './sessionPresentation';
-import { shareEqual } from './fluid';
+import { machineWire, wireDelta, wireFull, wireHello, wireRemoved, wireRevs } from './machineWire';
 
 export interface Toast { id: number; kind: 'info' | 'error' | 'ok'; text: string }
 
@@ -54,6 +54,8 @@ const listeners = new Set<() => void>();
 // /rename and confirms it (a few seconds); snapshots meanwhile keep the overlay until the real name arrives or 20 s pass
 const localNames = new Map<string, { name: string; until: number }>();
 let receivedTree: MachineNode[] = [];
+// 0.29.8: revisions and bases of the machine nodes for deltas on the WebSocket
+const wire = machineWire();
 const pendingRestarts = new Set<string>();
 
 export async function restartCodexThread(machine: string, sessionId: string) {
@@ -131,7 +133,9 @@ export function startWs() {
   // Ping every 10 s; no message for 25 s = dead, reconnect (hello brings a fresh tree). Probe at once when the tab
   // comes back or the network returns.
   setInterval(() => { const ws = sock; if (!ws || ws.readyState !== WebSocket.OPEN) return; if (Date.now() - lastMsgAt > 25e3) return drop(ws); ping(ws); }, 10e3);
-  const probe = () => { const ws = sock; if (!ws || ws.readyState !== WebSocket.OPEN) { if (!ws) retryNow(false); return; } const t = Date.now(); ping(ws); setTimeout(() => { if (sock === ws && lastMsgAt < t) drop(ws); }, 5e3); };
+  // 0.29.8: the probe waits 10 s (was 5): on a link that loses packets an answer takes a few seconds, and a dropped
+  // socket costs a new handshake, the whole tree and the lists again
+  const probe = () => { const ws = sock; if (!ws || ws.readyState !== WebSocket.OPEN) { if (!ws) retryNow(false); return; } const t = Date.now(); ping(ws); setTimeout(() => { if (sock === ws && lastMsgAt < t) drop(ws); }, 10e3); };
   document.addEventListener('visibilitychange', () => { if (!document.hidden) probe(); });
   window.addEventListener('online', probe);
   // the computer lost its network: say so at once (a socket to a local tunnel stays "open" until the tunnel notices)
@@ -163,8 +167,9 @@ function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   const ws = new WebSocket(`${proto}://${location.host}/api/ws`);
   sock = ws;
-  // 0.18.5: a handshake through a stalled tunnel hangs for minutes - give it 8 s
-  const hang = setTimeout(() => { if (sock === ws && ws.readyState === WebSocket.CONNECTING) { ws.onclose = null; try { ws.close(); } catch { /* */ } closedNow(ws); } }, 8e3);
+  // 0.18.5: a handshake through a stalled tunnel hangs for minutes - give it a limit; 0.29.8: 15 s (was 8), a slow link
+  // that needs 10 s for the handshake never got connected
+  const hang = setTimeout(() => { if (sock === ws && ws.readyState === WebSocket.CONNECTING) { ws.onclose = null; try { ws.close(); } catch { /* */ } closedNow(ws); } }, 15e3);
   ws.onopen = () => {
     clearTimeout(hang);
     retry = 1000;
@@ -175,6 +180,7 @@ function connect() {
     if (was && Date.now() - was > 5e3) toast(`Live connection back after ${ago(Date.now() - was)}`, 'ok', 4000);
     loadOrders();
     loadNotices();
+    ws.send(JSON.stringify({ type: 'deltas' })); // 0.29.8: machine changes as deltas (machineWire.ts)
     for (const k of entryListeners.keys()) { const [machine, sessionId] = k.split('\0'); ws.send(JSON.stringify({ type: 'subscribe', machine, sessionId })); }
   };
   ws.onmessage = e => {
@@ -293,12 +299,17 @@ export function noteReachable() { lostAt = null; set({ link: null }); }
 
 function onMessage(m: any) {
   switch (m.type) {
-    case 'hello': set({ tree: m.tree, auth: 'ok' }); break;
+    case 'hello': wireHello(wire, m.tree); set({ tree: m.tree, auth: 'ok' }); break;
+    case 'deltas': wireRevs(wire, m.revs); break;
     case 'machine': {
-      const i = receivedTree.findIndex(x => x.name === m.machine.name);
-      const tree = [...receivedTree];
-      if (i >= 0) { const shared = shareEqual(receivedTree[i], m.machine); if (shared === receivedTree[i]) break; tree[i] = shared; } else tree.push(m.machine);
-      set({ tree });
+      const tree = wireFull(wire, receivedTree, m.machine, m.rev);
+      if (tree !== receivedTree) set({ tree });
+      break;
+    }
+    case 'machine.delta': {
+      const r = wireDelta(wire, receivedTree, m);
+      if (r && 'resync' in r) { if (sock?.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: 'resync', machine: r.resync })); }
+      else if (r && r.tree !== receivedTree) set({ tree: r.tree });
       break;
     }
     case 'transcript.entry': {
@@ -314,7 +325,7 @@ function onMessage(m: any) {
     }
     case 'error': if (m.error?.message) toast(m.error.message, 'error'); break;
     case 'order': upsertOrder(m.order); break;
-    case 'machine.removed': set({ tree: receivedTree.filter(x => x.name !== m.name) }); break;
+    case 'machine.removed': wireRemoved(wire, m.name); set({ tree: receivedTree.filter(x => x.name !== m.name) }); break;
     case 'notify': addNotice(m.notice); break;
   }
   for (const l of eventListeners) l(m);
@@ -354,7 +365,8 @@ export function upsertOrder(o: Order) {
 }
 
 export function loadOrders(): Promise<void> {
-  return api<{ orders: Order[] }>('/api/orders').then(r => set({ orders: r.orders, ordersLoaded: true }), () => {});
+  // 0.29.8: after a reconnect the list is usually the one already held - the hub then answers 304 without the body
+  return api<{ orders: Order[] }>('/api/orders', { revalidate: true }).then(r => set({ orders: r.orders, ordersLoaded: true }), () => {});
 }
 
 export function onEvent(fn: EventListener): () => void { eventListeners.add(fn); return () => eventListeners.delete(fn); }

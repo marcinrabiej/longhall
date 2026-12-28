@@ -226,7 +226,9 @@ export const QUEUED_NOTE = 'applies when this turn ends';
 /** "fable" -> "Fable", "claude-opus-5-5" -> "Opus 5.5" */
 export function modelLabel(m: string | null | undefined): string {
   if (!m) return '?';
-  const x = m.replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1').replace(/\[1m\]$/, ' 1M');
+  // the context window suffix goes first: "claude-sonnet-5-6[1m]" -> "Sonnet 5.6 1M" (before 0.29.7: "Sonnet-5-6 1M")
+  const ctx = /\[1m\]$/i.test(m) ? ' 1M' : '';
+  const x = m.replace(/\[1m\]$/i, '').replace(/^claude-/, '').replace(/-(\d+)-(\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1') + ctx;
   return x.charAt(0).toUpperCase() + x.slice(1);
 }
 

@@ -7,7 +7,8 @@ Swift + AppKit, macOS 14 or later, no dependencies. Built separately from the np
 ## What it does
 
 - **Menu bar icon**: the Longhall hall mark (as on longhall.ai). All well = the plain mark; otherwise it is dimmed with
-  a red dot (no network on this Mac, tunnel down) or an orange one (the hub's server or the agent down). The menu shows each part with
+  a red dot (no network on this Mac, tunnel down) or an orange one (the hub's server or the agent down, or the hub
+  answering slowly). The menu shows each part with
   since when: the overall state with the reason, the tunnel (state from the tunnel script, who runs it), the agent, the
   network and the panel port.
 - **Menu**: Open Longhall, Retry tunnel now (while it is down), Restart tunnel, Restart agent, Sign in to the panel,
@@ -17,7 +18,10 @@ Swift + AppKit, macOS 14 or later, no dependencies. Built separately from the np
   reloads, Cmd+-/+ zooms. Links to other sites and new windows open in the default browser. When the hub is out of reach
   for more than 3 s the app lays its own notice over the page (what failed, since when, the tunnel's reason and last
   error, what it does now - next try in N s) with Retry now / Restart tunnel / Show logs, and reloads the panel when the
-  hub answers again. A blip shorter than 3 s is left to the panel's own banner. The window has its own cookies: when the
+  hub answers again. A blip shorter than 3 s is left to the panel's own banner. A slow link is not a broken one: while
+  the tunnel script says "up", a look at the hub that gets no answer within 4 s is repeated with a 15 s limit, a late
+  answer shows "The hub answers slowly" in the menu (orange dot) and the panel stays open; the notice comes only after
+  three looks in a row without any answer, or at once when the tunnel itself reports that it is down. The window has its own cookies: when the
   panel asks to log in, the app runs `longhall login --no-open` and opens the one-time link in the window (also in the
   menu: Sign in to the panel).
 - **Notifications** (macOS): connection lost (after 8 s; the reason in the text), connection back (with how long it was

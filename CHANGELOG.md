@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.29.9
+
+- Panel: an image attached to a message leaves the input box as soon as the message is sent, together with the text, and shows in the pending message in the conversation. Before, the image stayed in the box until the hub confirmed the send: usually a second or two, but on a slow link a minute and more, with the text already gone, which looked like an image that was never sent. A refused send puts the image back in the box with the text. The image is still kept until the send is confirmed, so a page reload during the send brings it back as a draft. Claude Code, Codex and Antigravity sessions; the phone view already worked this way.
+
+## 0.29.8
+
+A link that loses packets or is busy no longer looks like a broken Longhall. Before, a few seconds of delay on the tunnel made the Mac app cover the panel with "tunnel down" and reload it, the hub marked the machine offline and failed the calls in flight, and the steady traffic of full snapshots kept the one shared connection busy enough to cause exactly that.
+
+- Mac app: a hub that answers slowly is "slow", not "down". An answer that takes more than 4 s turns the menu bar dot orange ("The hub answers slowly") and the panel stays open; the next looks wait up to 15 s. The full-window notice and the panel reload come only after three looks in a row without an answer (about 34 s) while the tunnel reports "up", or at once when the tunnel itself reports that it is down. Before, two answers slower than 4 s were enough.
+- Hub: the connection to an agent closes after three missed pings in a row with nothing else from the agent (about 40 s of silence), not two. A stalled link that carried on after 20-30 s was closed, every call in flight failed and the machine showed as offline.
+- Agent and hub: the hub's poll of the session list (`sessions.list`, every 3 s) and the periodic usage records (`usage.report {raw}`, every 10 min) travel as changes. The hub sends `delta: true` and the token of the last answer it applied (`since`); the agent answers with the sessions that changed (`{delta, token, ids, changed}`) or with steps over the previous record list (`{delta, token, since, recordSteps, rateLimitSteps}`), and with the full answer when it does not know the token (first call, restart, another range). Measured on a machine with 42 listed sessions and 90,000 usage records: the session list went from 89 kB per poll to the changed sessions (usually none or one, under 2 kB), the usage records from 33 MB per call to about 50 kB. An older agent ignores the new parameters and answers in full; an older hub never sends them. The hub now keeps each machine's records of the periodic range in memory between calls.
+- Panel: machine snapshots on the WebSocket travel as changes. After the hello the panel sends `{type: "deltas"}`; from then on a change of a machine comes as `machine.delta` with the small part of the node, the directories that are new or different and, when it changed, their order, against the revision the panel holds. A panel that holds another revision gets the whole node (`machine` with `rev`), and one that cannot apply a delta asks for it (`{type: "resync", machine}`). Clients that do not ask (an older phone app, scripts) get the full `machine` frames as before. Measured before: an idle open panel received 54 kB about every 2 s (about 90 MB per hour), nearly all of it directories that had not changed.
+- Panel: the count of routines awaiting approval comes from `GET /api/routines/awaiting` (a number) and is fetched once for the sidebar and the waiting page together, every 2 min and 1.5 s after a burst of notifications. Before, each of the two fetched the whole routine list (over 100 kB) on every notification.
+- Panel: the order list is not downloaded again when it did not change. JSON answers to GET above 1 kB carry an `ETag`; the panel sends it back with the order list after a reconnect and the hub answers 304 without the body. Answers stay `no-store`; the panel keeps the list in memory only.
+- Panel: a slow link gets more time before the live connection is dropped and set up again: 15 s for the WebSocket handshake (was 8 s) and 10 s for the probe when the tab comes back (was 5 s). Every drop costs a new handshake, the whole tree and the lists again.
+
+## 0.29.7
+
+- Limits and costs: Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) are in the limit weights and the API price list: Opus 5.6 $4/$20 per million tokens (cache reads $0.20, fast mode 2x) and model factor 0.6 like Opus 5.5, Sonnet 5.6 $2/$10 (cache reads $0.10) and factor 0.4. Before, their usage counted with the default factor 1.0 (Sonnet 5.6 2.5 times too much toward the weekly limit estimate) and had no cost. The factors are priors until calibrated.
+- Models: the `/model` menu of Claude Code 2.1.355 with Opus 5.6 and Sonnet 5.6 is read like the earlier ones, so switching a session to `claude-sonnet-5-6` or `claude-opus-5-6` from the panel picks the 5.6 row; the example model name in the panel is `claude-sonnet-5-6`.
+- Panel: a model with the 1M context window suffix is named "Sonnet 5.6 1M" (`claude-sonnet-5-6[1m]`); before, "Sonnet-5-6 1M".
+
+## 0.29.6
+
+- Sessions: a session whose conversation Claude Code compacts in the middle of a turn stays "working". The compaction starts the session again from Claude Code's point of view (`SessionStart` with source `compact`), and the agent took that for a new idle session until the turn ended: the panel showed neither the working marker nor the command in progress, and a session running a long command looked stuck. A compaction now keeps the state and the start time of the session.
+- Conversation: the folded line of tool calls names the call in progress, as soon as it starts, with how long it has been running ("Bash: grep -rl … 1:17"). Before, a long command showed nothing until it ended.
+
 ## 0.29.5
 
 - Conversation: a subagent report that Claude Code opens with an authorship notice (`<artifact-content-authored-by-others/>` and a sentence about content written by others) is a "subagent report" line with the first line of the report. Before, it was labelled "agent message" and showed the notice tag as its text.

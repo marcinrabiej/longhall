@@ -232,5 +232,10 @@ test('a dispatcher that adds a delivery waits for the user\'s approval; the run 
   assert.deepEqual(up.routine.session.deliver, { ...DEL });
   const x = await J(`/api/routines/${routine.id}/run`, {});
   assert.equal(x.run.result, 'skipped_unapproved');
+  // 0.29.8: the panel's count (GET /api/routines/awaiting) is the number of routines with an approval in the list
+  const list = await J('/api/routines');
+  const n = list.routines.filter((r: any) => !!r.approval).length;
+  assert.ok(n >= 1);
+  assert.deepEqual(await J('/api/routines/awaiting'), { awaiting: n });
   db.kvSet(DISPATCHER_SETTINGS_KEY, { manageRoutines: false });
 });

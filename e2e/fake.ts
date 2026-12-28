@@ -74,7 +74,8 @@ export async function fakeLive(page: Page): Promise<FakeLive> {
 
   await page.routeWebSocket(/\/api\/ws/, ws => {
     const server = ws.connectToServer();
-    ws.onMessage(m => server.send(m));
+    // the panel's opt-in to machine deltas stays here: the hub sends full machine frames, which this proxy dresses
+    ws.onMessage(m => { if (/^\{"type":"deltas"\}$/.test(String(m))) return; server.send(m); });
     toPage = m => ws.send(m);
     server.onMessage(raw => {
       let m: any;

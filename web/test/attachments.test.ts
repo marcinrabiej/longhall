@@ -2,7 +2,7 @@
 // Run: npm test.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createAttStore, type AttBackend, type StoredAtt } from '../src/attachments.ts';
+import { createAttStore, draftAtts, type AttBackend, type StoredAtt } from '../src/attachments.ts';
 
 function urls() {
   let n = 0;
@@ -103,6 +103,45 @@ test('attachments: a failed send restores the images in front of ones added mean
   // restoring twice does not duplicate
   st.restore('mac/a', taken);
   assert.equal(st.get('mac/a').length, 2);
+});
+
+test('attachments: images of a message on its way leave the box and stay stored until the send is acknowledged', async () => {
+  const u = urls();
+  const be = memBackend();
+  const st = createAttStore({ ...u, backend: be });
+  await st.hydrate('k');
+  const [one, two] = st.add('k', [img('1'), img('2')]);
+  await tick(); await tick();
+  let calls = 0;
+  st.subscribe(() => { calls++; });
+  st.mark('k', [one.id, two.id], true);
+  assert.equal(calls, 1, 'the box is told');
+  assert.equal(draftAtts(st.get('k')).length, 0, 'nothing in the box');
+  assert.equal(st.get('k').length, 2, 'still in the store');
+  assert.equal(be.m.get('k')?.items.length, 2, 'and in the stored copy: a reload during the send keeps them');
+  assert.equal(u.live.size, 2, 'URLs stay valid');
+  const pasted = st.add('k', [img('3')]).at(-1)!; // pasted while the send runs: the next message's image
+  assert.deepEqual(draftAtts(st.get('k')).map(a => a.id), [pasted.id]);
+  st.mark('k', [one.id, two.id], true);
+  assert.equal(calls, 2, 'marking twice changes nothing');
+  // acknowledged: the sent images go, the one pasted meanwhile stays
+  st.remove('k', one.id); st.remove('k', two.id);
+  assert.deepEqual(st.get('k').map(a => a.id), [pasted.id]);
+  assert.equal(u.live.size, 1);
+  await tick(); await tick();
+  assert.equal(be.m.get('k')?.items.length, 1);
+});
+
+test('attachments: a refused send shows its images in the box again, in their place', () => {
+  const st = createAttStore({ ...urls() });
+  const [one] = st.add('k', [img('1')]);
+  st.mark('k', [one.id], true);
+  const [, later] = st.add('k', [img('2')]);
+  st.mark('k', [one.id], false);
+  assert.deepEqual(draftAtts(st.get('k')).map(a => a.id), [one.id, later.id]);
+  const same = st.get('k');
+  assert.equal(draftAtts(same), same, 'no copy when nothing is on its way');
+  assert.equal(st.mark('k', [999], true), same, 'an unknown id changes nothing');
 });
 
 test('attachments: the backend keeps a copy and a new page load (store) hydrates it', async () => {

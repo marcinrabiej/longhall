@@ -379,7 +379,7 @@ export function useSessionSettings(machine: string, s: SessionNode, curModel: st
   useEffect(() => { if (!busy && !setBusyRef.current) runWaiting(); }, [busy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const customModelPick = async () => {
-    const r = await confirmDialog({ title: 'Other model', body: 'Full model name (e.g. claude-sonnet-5-5). A model not in the /model menu requires a session restart - Longhall will ask for confirmation.', input: { placeholder: 'claude-…', initial: '' }, confirmLabel: 'Change' });
+    const r = await confirmDialog({ title: 'Other model', body: 'Full model name (e.g. claude-sonnet-5-6). A model not in the /model menu requires a session restart - Longhall will ask for confirmation.', input: { placeholder: 'claude-…', initial: '' }, confirmLabel: 'Change' });
     const v = String(r.value || '').trim();
     if (r.ok && v) apply('model', v);
   };

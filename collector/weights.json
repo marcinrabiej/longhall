@@ -18,6 +18,11 @@
       ]
     },
     "modelFactors": {
+      "claude-opus-5-6": {
+        "factor": 0.6,
+        "status": "guess",
+        "source": "Same API price as Opus 5.5 ($4/$20): assumed to count like Opus 5.5 until calibrated"
+      },
       "claude-opus-5-5": {
         "factor": 0.6,
         "status": "prior",
@@ -47,6 +52,11 @@
         "factor": 1.0,
         "status": "prior",
         "source": "same as Fable 5.1"
+      },
+      "claude-sonnet-5-6": {
+        "factor": 0.4,
+        "status": "guess",
+        "source": "API price ratio: Sonnet 5.6 $2 / Opus 5 $5 per 1M input"
       },
       "claude-sonnet-5-5": {
         "factor": 0.4,
@@ -118,6 +128,18 @@
       "output": 50,
       "source": "SKILL.md ($10/$50); models.md: cache read $1/MTok; writes from multipliers"
     },
+    "claude-opus-5-6": {
+      "input": 4,
+      "cacheWrite5m": 5,
+      "cacheWrite1h": 8,
+      "cacheRead": 0.2,
+      "output": 20,
+      "fast": {
+        "multiplier": 2,
+        "source": "Launch coverage (22 Dec 2026): Opus 5.6 fast $8/$40 = 2x standard; cache multiplier assumed"
+      },
+      "source": "Launch coverage (22 Dec 2026): $4/$20, cache reads $0.20, unchanged from Opus 5.5; writes from the 1.25x/2x multipliers. Check against the Anthropic price list."
+    },
     "claude-opus-5-5": {
       "input": 4,
       "cacheWrite5m": 5,
@@ -157,6 +179,14 @@
       "cacheRead": 0.5,
       "output": 25,
       "source": "SKILL.md ($5/$25); multipliers"
+    },
+    "claude-sonnet-5-6": {
+      "input": 2,
+      "cacheWrite5m": 2.5,
+      "cacheWrite1h": 4,
+      "cacheRead": 0.1,
+      "output": 10,
+      "source": "Launch coverage (22 Dec 2026): $2/$10, cache reads $0.10; writes from the 1.25x/2x multipliers. Check against the Anthropic price list."
     },
     "claude-sonnet-5-5": {
       "input": 2,

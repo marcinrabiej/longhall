@@ -122,6 +122,8 @@ export class RoutineService {
   }
 
   list() { return this.db.routines().map(r => routineView(r, this.stats(r), this.tz)!); }
+  /** 0.29.8: routines with changes awaiting the user's approval (the panel's count; the rule of the view's `approval`). */
+  awaitingCount() { return this.db.routines().filter(r => parseApproval(r.approval)).length; }
 
   get(idOrName: number | string) {
     const r = this.row(idOrName);

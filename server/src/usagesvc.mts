@@ -15,6 +15,27 @@ import { codexSessionUsage } from './codexsvc.mjs';
 const HISTORY_DAYS = 90;
 const HISTORY_MAX_AGE_MS = 24 * 3600e3;
 
+/** 0.29.8: steps of a raw delta answer (agent/src/listdelta.mts encodeSeq): `[from, n]` copies, `[record]` adds; null = out of range. */
+export function applySteps(prev: any[], steps: unknown): any[] | null {
+  if (!Array.isArray(steps)) return null;
+  const out: any[] = [];
+  for (const s of steps) {
+    if (!Array.isArray(s)) return null;
+    if (s.length === 1) { out.push(s[0]); continue; }
+    const [from, n] = s;
+    if (s.length !== 2 || !Number.isInteger(from) || !Number.isInteger(n) || from < 0 || n < 1 || from + n > prev.length) return null;
+    for (let i = from; i < from + n; i++) out.push(prev[i]);
+  }
+  return out;
+}
+
+/** 0.29.8: a delta answer applied to the cached answer it was made against (null without one, or when a step does not fit). */
+export function applyRawDelta(base: { records: any[]; rateLimits: any[] } | null, r: any): { days: number; records: any[]; rateLimits: any[] } | null {
+  if (!base || r?.delta !== true) return null;
+  const records = applySteps(base.records, r.recordSteps), rateLimits = applySteps(base.rateLimits, r.rateLimitSteps);
+  return records && rateLimits ? { days: r.days, records, rateLimits } : null;
+}
+
 export class UsageService {
   private reports = new Map<number, { at: number; data?: any; pending?: Promise<any> }>();
   private weights;
@@ -226,8 +247,20 @@ export class UsageService {
     return () => { clearTimeout(t0); clearInterval(t); };
   }
 
-  /** Raw collector records and the limit % log from all online machines (`usage.report {raw}`, agent 0.7.0+: max 120 days). */
-  private async fetchRaw(days: number) {
+  /**
+   * 0.29.8: per machine, the last raw answer of the periodic range (the 7-day report's days + 7) as the agent sent it
+   * (records without the hub's `machine`) with its token: the next call of that range asks for steps over it only.
+   */
+  private rawCache = new Map<string, { days: number; token: string; records: any[]; rateLimits: any[] }>();
+
+  /**
+   * Raw collector records and the limit % log from all online machines (`usage.report {raw}`, agent 0.7.0+: max 120 days).
+   * 0.29.8: `delta` (the periodic range) asks with the cached token; `{delta: true, recordSteps, rateLimitSteps}` is
+   * applied to the cache in the agent's order (the report sums floats and keeps the last session record in list order,
+   * so the merged list equals a full answer). A full answer with a token replaces the cache; an old agent's answer
+   * (no token), a failure or an offline machine drops it, so the next call is full.
+   */
+  private async fetchRaw(days: number, delta = false) {
     const records: any[] = [];
     const rateLimits: any[] = [];
     const errors: Record<string, string> = {};
@@ -236,23 +269,41 @@ export class UsageService {
     await Promise.all([...this.hub.machines.values()].map(async m => {
       const name = m.def.name;
       machines.push(name);
-      if (m.conn.status !== 'online') { errors[name] = `offline${m.conn.lastError ? ` (${m.conn.lastError})` : ''}`; return; }
+      if (m.conn.status !== 'online') { if (delta) this.rawCache.delete(name); errors[name] = `offline${m.conn.lastError ? ` (${m.conn.lastError})` : ''}`; return; }
       try {
-        const r = await m.conn.call('usage.report', { days, raw: true }, 330e3);
+        const c = delta ? this.rawCache.get(name) : undefined;
+        const since = c && c.days === days ? c.token : null;
+        let r = await m.conn.call('usage.report', { days, raw: true, ...(delta ? { delta: true, ...(since ? { since } : {}) } : {}) }, 330e3);
+        if (delta) {
+          let full = r?.delta === true ? applyRawDelta(c && since && r.since === since ? c : null, r) : r;
+          if (!full) {
+            // steps the hub cannot apply (no such base, a step out of range): once more without a token = a full answer
+            this.rawCache.delete(name);
+            r = await m.conn.call('usage.report', { days, raw: true, delta: true }, 330e3);
+            if (r?.delta === true) throw new Error('usage.report: delta answer without a base');
+            full = r;
+          }
+          if (typeof r.token === 'string') this.rawCache.set(name, { days, token: r.token, records: full!.records || [], rateLimits: full!.rateLimits || [] });
+          else this.rawCache.delete(name);
+          r = { days: full!.days, records: full!.records, rateLimits: full!.rateLimits };
+        }
         // the agent may truncate the range (0.6.0: max 60 days, 0.7.0: 120) - data starts at the shortest range
         if (typeof r.days === 'number' && r.days > 0) gotDays = Math.min(gotDays, r.days);
-        // machine name from the server config (the agent may use another one, e.g. the hostname)
-        for (const x of r.records || []) { x.machine = name; records.push(x); }
+        // machine name from the server config (the agent may use another one, e.g. the hostname); 0.29.8: copies with a
+        // delta, the cached records stay as the agent sent them
+        if (delta) for (const x of r.records || []) records.push({ ...x, machine: name });
+        else for (const x of r.records || []) { x.machine = name; records.push(x); }
         for (const x of r.rateLimits || []) rateLimits.push({ ...x, machine: name });
-      } catch (e: any) { errors[name] = String(e?.message || e); }
+      } catch (e: any) { if (delta) this.rawCache.delete(name); errors[name] = String(e?.message || e); }
     }));
+    if (delta) for (const k of [...this.rawCache.keys()]) if (!machines.includes(k)) this.rawCache.delete(k); // removed machines
     if (!records.length && Object.keys(errors).length === machines.length) throw new HttpError(503, 'OFFLINE', `no data: ${Object.entries(errors).map(([k, v]) => `${k}: ${v}`).join('; ')}`);
     return { records, rateLimits, errors, machines: machines.sort(), days: gotDays };
   }
 
   private async compute(days: number) {
     const t0 = Date.now();
-    const { records, rateLimits, errors, machines } = await this.fetchRaw(days + 7);
+    const { records, rateLimits, errors, machines } = await this.fetchRaw(days + 7, days === 7); // 0.29.8: the warm range as a delta
     const stored = this.db.kvGet<Record<string, Calib>>('profile-calibration') || {};
     const rep = buildUsageReport({ records, rateLimits, machines, errors, days, untilMs: Date.now(), tz: this.tz, profileLimits: p => this.profileLimits(p), profileCalib: stored }, this.weights, this.routines);
     if (!Object.keys(errors).length) this.db.kvSet('calibration', rep.calibration.inUse);

@@ -138,6 +138,12 @@ final class HealthTests: XCTestCase {
         XCTAssertEqual(PanelProbe.classify(status: 502, tunnelHeader: "up", body: nil, error: nil), .hubServerDown)
         XCTAssertEqual(PanelProbe.classify(status: 404, tunnelHeader: nil, body: nil, error: nil), .hub(version: nil), "an older hub without the route still answers")
         XCTAssertEqual(PanelProbe.classify(status: nil, tunnelHeader: nil, body: nil, error: "Could not connect"), .unreachable("Could not connect"))
+        // an answer after more than 4 s is a slow hub, still reachable
+        let late = PanelProbe.classify(status: 200, tunnelHeader: nil, body: Data(#"{"ok":true,"version":"0.29.8"}"#.utf8), error: nil, seconds: 7.5)
+        XCTAssertEqual(late, .hubSlow(version: "0.29.8"))
+        XCTAssertTrue(late.hubReachable); XCTAssertTrue(late.isSlow)
+        XCTAssertFalse(PanelProbe.hub(version: nil).isSlow)
+        XCTAssertEqual(PanelProbe.classify(status: 502, tunnelHeader: "up", body: nil, error: nil, seconds: 9), .hubServerDown, "the proxy's own answer is not a slow hub")
     }
 
     private func obs(network: Bool = true, tunnel: TunnelState? = nil, running: Bool = true, panel: PanelProbe = .hub(version: nil),
@@ -165,6 +171,12 @@ final class HealthTests: XCTestCase {
         let agent = Assessor.assess(obs(agent: .down("no socket"), agentRunning: false))
         XCTAssertEqual(agent.overall, .agentDown)
         XCTAssertEqual(agent.headline, "The agent on this Mac is not running")
+        // a late answer: the hub is reachable, the state says slow, and the agent outranks it
+        let slow = Assessor.assess(obs(tunnel: TunnelState(state: "up"), panel: .hubSlow(version: "0.29.8")))
+        XCTAssertEqual(slow.hub, .reachable)
+        XCTAssertEqual(slow.overall, .slow)
+        XCTAssertEqual(slow.headline, "The hub answers slowly")
+        XCTAssertEqual(Assessor.assess(obs(panel: .hubSlow(version: nil), agent: .down("x"))).overall, .agentDown)
         // the hub outranks the agent
         XCTAssertEqual(Assessor.assess(obs(panel: .tunnelDown, agent: .down("x"))).overall, .tunnelDown)
     }
@@ -421,9 +433,18 @@ final class PanelLinksTests: XCTestCase {
         // one failed look while the tunnel is up: still the last good answer
         var r = PanelDebounce.effective(slow, previous: ok, misses: 0, tunnelState: "up")
         XCTAssertEqual(r.probe, ok); XCTAssertEqual(r.misses, 1)
-        // the second in a row counts
+        // the second in a row without an answer: the hub counts as slow, not as gone
         r = PanelDebounce.effective(slow, previous: ok, misses: 1, tunnelState: "up")
-        XCTAssertEqual(r.probe, slow); XCTAssertEqual(r.misses, 2)
+        XCTAssertEqual(r.probe, .hubSlow(version: "0.26.25")); XCTAssertEqual(r.misses, 2)
+        // the third counts
+        r = PanelDebounce.effective(slow, previous: r.probe, misses: 2, tunnelState: "up")
+        XCTAssertEqual(r.probe, slow); XCTAssertEqual(r.misses, 3)
+        // the proxy saying the forward or the server is down is forgiven once only
+        r = PanelDebounce.effective(.hubServerDown, previous: ok, misses: 1, tunnelState: "up")
+        XCTAssertEqual(r.probe, .hubServerDown); XCTAssertEqual(r.misses, 2)
+        // a slow hub that stops answering gets the same patience
+        r = PanelDebounce.effective(slow, previous: .hubSlow(version: nil), misses: 0, tunnelState: "up")
+        XCTAssertEqual(r.probe, .hubSlow(version: nil)); XCTAssertEqual(r.misses, 1)
         // the tunnel itself says it is not up (reconnecting): at once
         r = PanelDebounce.effective(.tunnelDown, previous: ok, misses: 0, tunnelState: "connecting")
         XCTAssertEqual(r.probe, .tunnelDown)

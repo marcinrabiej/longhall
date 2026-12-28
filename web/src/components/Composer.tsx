@@ -1,5 +1,5 @@
 import { imageMessage } from '../imageMessage';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { storeDraft, giveBack, withGivenBack, draftWriter } from '../composerDraft';
 import { agentHas } from './NamePrompt';
 import { addPending, markSent, removePending } from '../pending';
@@ -14,7 +14,7 @@ import { href, replaceRoute } from '../router';
 import { isCodex, isAgy, codexReadOnly } from '../codex';
 import { dialogAnswered } from '../dialogAnswered';
 import { contextView, coordinatorContextWarn, COORDINATOR_CONTEXT_WARN, backgroundSummary, backgroundCount, durShort, canStopBackground, type ContextView } from '../meta';
-import { attStore, type Att } from '../attachments';
+import { attStore, draftAtts, type Att } from '../attachments';
 import { imagePayload as sendableImage } from '../imagePayload';
 
 /** What the session view puts in the row under the composer (0.15.3): where the session runs and its settings. */
@@ -281,9 +281,11 @@ export function Composer({ machine, session, foot }: { machine: string; session:
   const [drafts] = useState(draftWriter);
   useEffect(() => () => { drafts.cancel(); storeDraft(k, latest()); }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
   // 0.15.4: the images belong to the session (key k), not to this component - switching away and back keeps them;
-  // their object URLs are revoked only when an image is removed or sent
+  // their object URLs are revoked only when an image is removed or sent. Images of a message on its way are not in
+  // the box: they show in the pending message
   const store = attStore();
-  const atts = useSyncExternalStore(store.subscribe, () => store.get(k));
+  const stored = useSyncExternalStore(store.subscribe, () => store.get(k));
+  const atts = useMemo(() => draftAtts(stored), [stored]);
   useEffect(() => { store.hydrate(k).catch(() => {}); }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
   const addImages = useCallback((files: File[]) => { store.add(k, files.map(f => ({ blob: f as Blob, mediaType: f.type }))); }, [k]); // eslint-disable-line react-hooks/exhaustive-deps
   const dropAtt = (id: number) => { store.remove(k, id); };
@@ -347,24 +349,27 @@ export function Composer({ machine, session, foot }: { machine: string; session:
     // the DOM value: dictated text may be newer than the last state sync
     const msg = ta.current?.value ?? text;
     const key = k;
-    if ((!msg.trim() && !store.get(key).length) || busy || sending.current || (busyState && !force)) return;
+    if ((!msg.trim() && !draftAtts(store.get(key)).length) || busy || sending.current || (busyState && !force)) return;
     sending.current = true;
     // 0.16.14: "/clear" typed in the box goes the Clear button's way - the agent waits for the new conversation's id
     // and the view moves to it (sent as a plain message the view stayed on the old id, which left the tree)
-    if (/^\/clear\s*$/.test(msg.trim()) && !store.get(key).length) {
+    if (/^\/clear\s*$/.test(msg.trim()) && !draftAtts(store.get(key)).length) {
       setBusy(true);
       try { if (await clearSession(machine, session)) setText(''); }
       finally { sending.current = false; setBusy(false); }
       return;
     }
     if (!(await confirmUnmanaged(machine, session, 'The message'))) { sending.current = false; return; }
-    // Retain the draft and its image blobs until acknowledgement, including across reloads.
-    const images = store.get(key).slice();
+    // The image blobs stay in the attachment store until acknowledgement, including across reloads.
+    const images = draftAtts(store.get(key)).slice();
+    const imageIds = images.map(a => a.id);
     const pid = addPending(`${machine}/${session.sessionId}`, msg, images.map(a => a.blob));
     // 0.18.21: the box empties at once - the message already stands in the conversation as pending; the hub's answer
     // (the agent pastes it and waits for Claude Code to take it) took 0.7-2 s, and the text sat in both places. A
-    // refused send puts it back, before anything typed meanwhile.
+    // refused send puts it back, before anything typed meanwhile. 0.29.9: the images leave the box with the text (on
+    // a slow link they sat there for as long as the send took, a minute and more); a refused send shows them again.
     if (ta.current?.dataset.sessionKey === key && ta.current.value === msg) setText('');
+    store.mark(key, imageIds, true);
     setBusy(true); setSentAt(Date.now());
     let ok = false;
     try {
@@ -392,7 +397,7 @@ export function Composer({ machine, session, foot }: { machine: string; session:
       else if (e instanceof ApiError && e.code === 'STATE') toast(`Not sent: ${e.message.includes('working') ? 'the session is working - tick "send anyway" to inject the message during the turn.' : e.message}`, 'error', 7000);
       else toast(agyQueue ? `Delivery not confirmed: ${e.message}. Text kept; check the conversation before resending.` : `Not sent: ${e.message}`, 'error');
     } finally {
-      if (!ok) { removePending(pid); giveBack(machine, session.sessionId, msg); }
+      if (!ok) { removePending(pid); giveBack(machine, session.sessionId, msg); store.mark(key, imageIds, false); }
       sending.current = false; setBusy(false); setSentAt(Date.now()); ta.current?.focus();
     }
   };
@@ -587,13 +592,15 @@ function CodexComposer({ machine, session, text, setText, sync, ta, footRow, att
   const send = async () => {
     const msg = ta.current?.value ?? text;
     const key = `longhall-draft:${machine}/${session.sessionId}`;
-    const attached = attStore().get(key).slice();
+    const attached = draftAtts(attStore().get(key)).slice();
     if ((!msg.trim() && !attached.length) || sending.current || (attached.length && !imagesSupported)) return;
     sending.current = true; setBusy(true);
     // 0.18.11: the message shows as pending at once and the box clears; 0.18.9/0.18.10: images are uploaded first and
-    // stay in the draft (attachment store) until the agent acknowledges the send.
+    // stay in the attachment store until the agent acknowledges the send. 0.29.9: they leave the box with the text.
+    const attachedIds = attached.map(a => a.id);
     const pendingId = addPending(`${machine}/${session.sessionId}`, msg, attached.map(a => a.blob));
     setText('');
+    attStore().mark(key, attachedIds, true);
     let sendStarted = false;
     try {
       const images: string[] = [];
@@ -610,8 +617,9 @@ function CodexComposer({ machine, session, text, setText, sync, ta, footRow, att
       toast(r.queued ? `Queued on the hub (#${r.inboxId}) - waiting for the decision or earlier messages. Do not resend.` : r.steered ? 'Added to the running Codex turn' : 'Accepted as a new Codex turn', 'info', 6000);
     } catch (e: any) {
       removePending(pendingId);
-      // text typed during the send stays after the restored message; images were never removed from the draft
+      // text typed during the send stays after the restored message; the images show in the box again
       giveBack(machine, session.sessionId, msg);
+      attStore().mark(key, attachedIds, false);
       const kept = attached.length ? 'Your message and images are kept' : 'Your text is kept';
       if (!sendStarted || (e instanceof ApiError && ['READ_ONLY', 'STATE', 'PARAMS', 'UNSUPPORTED', 'FORBIDDEN'].includes(e.code))) toast(`Not sent: ${e.message}. ${kept}.`, 'error', 9000);
       else toast(`Delivery not confirmed: ${e.message}. ${attached.length ? 'Message and images' : 'Text'} kept; check the conversation before resending.`, 'error', 9000);

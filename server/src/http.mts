@@ -42,6 +42,7 @@ import { SESSION_LIMIT_KEY, limitErrors } from './sessionlimit.mjs';
 import { Devices, DEVICE_COOKIE, DEVICE_TTL, deviceScope, pairingLinks } from './devices.mjs';
 import { CodexService } from './codexsvc.mjs';
 import { treeVersion } from './tree.mjs';
+import { sendMachine } from './wiresend.mjs';
 import { attentionItems, attentionState, AttentionWaiters, TurnWatch, deskHold, panelKind, DESK_HOLD_LOG_MS } from './attention.mjs';
 import { PhoneAccessService } from './phoneaccess.mjs';
 
@@ -52,7 +53,7 @@ export function fmtDate(iso: string, tz: string): string {
 }
 
 const COOKIE = 'longhall_sid';
-export const VERSION = '0.29.5';
+export const VERSION = '0.29.9';
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8',
@@ -107,11 +108,19 @@ export function acceptsGzip(h: string | string[] | undefined): boolean {
 }
 
 /** 0.26.23: an API answer - JSON gzipped (async, off the event loop) when the client accepts it and it is not tiny; text and
- * buffers, HEAD and statuses without a body exactly as `send`. */
-async function sendJson(req: IncomingMessage, res: ServerResponse, status: number, body: any, headers: Record<string, string> = {}) {
+ * buffers, HEAD and statuses without a body exactly as `send`. 0.29.8: 304 for an unchanged GET answer (ETag). */
+export async function sendJson(req: IncomingMessage, res: ServerResponse, status: number, body: any, headers: Record<string, string> = {}) {
   if (!(body instanceof JsonText) && (typeof body === 'string' || Buffer.isBuffer(body))) return send(res, status, body, headers);
   const data = Buffer.from(body instanceof JsonText ? body.text : JSON.stringify(body));
   const small = data.length <= GZIP_MIN_BYTES;
+  // 0.29.8: a GET answer that is not tiny carries an ETag; a client that kept the answer sends it back in If-None-Match
+  // and gets 304 without the body (the panel's order list after every reconnect). Answers stay `no-store`: only a
+  // client that asks this way keeps anything, in its own memory.
+  if (req.method === 'GET' && status === 200 && !small) {
+    const etag = `"${createHash('sha1').update(data).digest('base64url').slice(0, 22)}"`;
+    if (req.headers['if-none-match'] === etag) return send(res, 304, '', { etag, ...headers });
+    headers = { etag, ...headers };
+  }
   if (req.method === 'HEAD' || status === 204 || status === 304 || small || !acceptsGzip(req.headers['accept-encoding'])) {
     send(res, status, data, { 'content-type': 'application/json', ...(small ? {} : { vary: 'accept-encoding' }), ...headers });
     return;
@@ -563,8 +572,11 @@ export class LonghallServer {
     if (!ws) return;
     const subs = new Set<string>(); // "machine\0sessionId"
     (ws as any).subs = subs;
+    // 0.29.8: the wire revision of each machine as this socket holds it (deltas after {type:'deltas'}; see fanout)
+    const hello = this.hub.wireTree();
+    (ws as any).revs = new Map<string, number>(Object.entries(hello.revs).filter((e): e is [string, number] => e[1] !== null));
     this.sockets.add(ws);
-    ws.send({ type: 'hello', tree: this.hub.tree(), at: new Date().toISOString() });
+    ws.send({ type: 'hello', tree: hello.tree, at: new Date().toISOString() });
     ws.on('message', async (text: string) => {
       let m: any;
       try { m = JSON.parse(text); } catch { return; }
@@ -579,6 +591,16 @@ export class LonghallServer {
         subs.delete(key);
         this.hub.unsubscribe(m.machine, m.sessionId);
       } else if (m.type === 'ping') ws.send({ type: 'pong', at: new Date().toISOString() });
+      else if (m.type === 'deltas') {
+        // 0.29.8: opt-in to machine deltas; the reply names the revisions of the nodes this socket was sent so far
+        (ws as any).deltas = true;
+        ws.send({ type: 'deltas', revs: Object.fromEntries((ws as any).revs) });
+      } else if (m.type === 'resync' && typeof m.machine === 'string' && (ws as any).deltas) {
+        const w = this.hub.wireNode(m.machine);
+        if (!w) { (ws as any).revs.delete(m.machine); ws.send({ type: 'machine.removed', name: m.machine }); return; }
+        (ws as any).revs.set(m.machine, w.rev);
+        ws.send({ type: 'machine', machine: w.machine, rev: w.rev });
+      }
     });
     ws.on('close', () => {
       this.sockets.delete(ws);
@@ -593,7 +615,10 @@ export class LonghallServer {
       for (const ws of this.sockets) if ((ws as any).subs.has(key)) ws.send(ev);
       return;
     }
-    for (const ws of this.sockets) ws.send(ev);
+    if (ev.type === 'machine' && ev.wire) { sendMachine(this.sockets as Iterable<any>, ev.machine, ev.wire); return; } // 0.29.8: wiresend.mts
+    if (ev.type === 'machine.removed') for (const ws of this.sockets) (ws as any).revs?.delete(ev.name);
+    const text = JSON.stringify(ev);
+    for (const ws of this.sockets) ws.send(text);
   }
 
   // ---------- API ----------
@@ -1038,6 +1063,7 @@ export class LonghallServer {
     // 0.15.1: a service token (dispatcher MCP) sees environment names and whether steps exist, never values or commands
     const forWho = <T extends { session?: any } | null>(who: Principal, v: T): T => (who.kind === 'service' ? routineForService(v) : v);
     this.on('GET', '/api/routines', async ({ who }) => ({ routines: R.list().map(x => forWho(who, x)), limit: this.limits.current(), tz: this.tz }));
+    this.on('GET', '/api/routines/awaiting', async () => ({ awaiting: R.awaitingCount() })); // 0.29.8: the panel's count without the list
     this.on('GET', '/api/routines/cron', async ({ query }) => R.preview(String(query.get('cron') || ''), query.get('tz')));
     // 0.16.26: create / update / delete also for a service token with the orders scope (the dispatcher MCP) - only when
     // the user turned on "Dispatcher: manage routines", with the limits enforced in RoutineService; the dispatcher's

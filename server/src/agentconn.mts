@@ -15,7 +15,7 @@ export class AgentError extends Error {
   constructor(public code: number, message: string, public data?: any) { super(message); }
 }
 
-export interface ConnOpts { pingMs?: number; pingTimeoutMs?: number; callTimeoutMs?: number; reconnectMinMs?: number; reconnectMaxMs?: number; knownHostsFile?: string }
+export interface ConnOpts { pingMs?: number; pingTimeoutMs?: number; pingMisses?: number; callTimeoutMs?: number; reconnectMinMs?: number; reconnectMaxMs?: number; knownHostsFile?: string }
 
 /** Quoting for the remote shell (ssh passes the command as text). */
 export const shq = (s: string) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
@@ -63,7 +63,7 @@ export class AgentConnection extends EventEmitter {
     super();
     const { knownHostsFile, ...rest } = opts;
     this.knownHosts = knownHostsFile || null;
-    this.opts = { pingMs: 15000, pingTimeoutMs: 10000, callTimeoutMs: 30000, reconnectMinMs: 1000, reconnectMaxMs: 15000, ...rest };
+    this.opts = { pingMs: 15000, pingTimeoutMs: 10000, pingMisses: 3, callTimeoutMs: 30000, reconnectMinMs: 1000, reconnectMaxMs: 15000, ...rest };
     this.retryMs = this.opts.reconnectMinMs;
   }
 
@@ -168,7 +168,10 @@ export class AgentConnection extends EventEmitter {
 
   /**
    * 0.16.12: one missed ping no longer breaks the connection (a busy agent or a stalled tunnel for a few seconds cut
-   * off every call in flight): it breaks after two misses in a row with nothing else from the agent meanwhile.
+   * off every call in flight): it breaks after misses in a row with nothing else from the agent meanwhile.
+   * 0.29.8: three misses, not two (about 40 s of silence with the default timing). A link that loses packets stalls
+   * for 20-30 s and then carries on; closing the connection then failed every call in flight and showed the machine
+   * offline although nothing was down. A connection that really ended closes its socket and is noticed at once.
    */
   private async ping(gen: number) {
     // 0.18.5: no directory watch (or a missed event): the socket file is compared on every ping too
@@ -178,7 +181,7 @@ export class AgentConnection extends EventEmitter {
     catch (e: any) {
       if (gen !== this.gen || this.status !== 'online') return;
       if (this.lastRx >= t0) return; // the agent answered something else meanwhile - alive
-      if (++this.pingMisses >= 2) this.closed(`ping: ${e.message} (twice)`);
+      if (++this.pingMisses >= this.opts.pingMisses) this.closed(`ping: ${e.message} (${this.pingMisses} times in a row)`);
     }
   }
 

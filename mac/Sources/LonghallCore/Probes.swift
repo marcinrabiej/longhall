@@ -5,7 +5,12 @@ import Darwin
 /// GET http://127.0.0.1:<port>/api/health - the hub's unauthenticated health route, or the tunnel's panel proxy answering
 /// for it while the forward is down.
 public enum PanelProber {
-    public static func probe(port: Int, timeout: TimeInterval = 4, completion: @escaping (PanelProbe) -> Void) {
+    /// The usual look, and the one after a look without an answer (see PanelDebounce).
+    public static let timeout: TimeInterval = PanelProbe.slowAfter
+    public static let patientTimeout: TimeInterval = 15
+
+    public static func probe(port: Int, timeout: TimeInterval = PanelProber.timeout, completion: @escaping (PanelProbe) -> Void) {
+        let started = Date()
         var req = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/health")!)
         req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
@@ -19,7 +24,8 @@ public enum PanelProber {
             let http = resp as? HTTPURLResponse
             let r = PanelProbe.classify(status: http?.statusCode,
                                         tunnelHeader: http?.value(forHTTPHeaderField: "X-Longhall-Tunnel"),
-                                        body: data, error: err.map { ($0 as NSError).localizedDescription })
+                                        body: data, error: err.map { ($0 as NSError).localizedDescription },
+                                        seconds: Date().timeIntervalSince(started))
             session.finishTasksAndInvalidate()
             DispatchQueue.main.async { completion(r) }
         }.resume()

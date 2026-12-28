@@ -4,7 +4,7 @@
 import type { Block } from './types';
 
 type ToolUseB = Extract<Block, { kind: 'tool_use' }>;
-export interface Part { b: Block; line: number }
+export interface Part { b: Block; line: number; /** 0.29.6: time of the entry the part came from (a running call shows how long it runs) */ time?: string | null }
 
 /** Minimal shape of a conversation item needed for folding (Item from Conversation.tsx satisfies it). */
 export interface FoldItem { kind: string; key: string; messageId?: string; model?: string | null; time?: string | null; parts?: Part[] }
@@ -12,7 +12,7 @@ export interface FoldItem { kind: string; key: string; messageId?: string; model
 export type Seg =
   | { kind: 'part'; key: string; part: Part }
   /** run of tool calls (at least 1); `entries` in order: the calls and the thinking between them */
-  | { kind: 'tools'; key: string; calls: { b: ToolUseB; line: number }[]; entries: Part[] };
+  | { kind: 'tools'; key: string; calls: { b: ToolUseB; line: number; time?: string | null }[]; entries: Part[] };
 
 export type Row<I extends FoldItem = FoldItem> =
   | { kind: 'item'; key: string; it: I }
@@ -45,7 +45,7 @@ export function foldParts(parts: Part[]): Seg[] {
     for (let k = i; k < j; k++) if (parts[k].b.kind === 'tool_use') lastTool = k;
     if (lastTool < 0) { for (let k = i; k < j; k++) out.push({ kind: 'part', key: `p${parts[k].line}:${k}`, part: parts[k] }); i = j; continue; }
     const entries = parts.slice(i, lastTool + 1);
-    const calls = entries.filter(e => e.b.kind === 'tool_use') as { b: ToolUseB; line: number }[];
+    const calls = entries.filter(e => e.b.kind === 'tool_use') as { b: ToolUseB; line: number; time?: string | null }[];
     out.push({ kind: 'tools', key: `g:${calls[0].b.id || calls[0].line}`, calls, entries });
     for (let k = lastTool + 1; k < j; k++) out.push({ kind: 'part', key: `p${parts[k].line}:${k}`, part: parts[k] });
     i = j;
@@ -100,6 +100,20 @@ export function groupStatus(calls: { b: { id: string } }[], results: Map<string,
 }
 
 export const errorsLabel = (n: number) => plural(n, 'error');
+
+/** 0.29.6: the call of a group still waiting for its result (the last one), shown in the folded line while it runs. */
+export function runningCall<C extends { b: { id: string } }>(calls: C[], results: Map<string, unknown>): C | null {
+  for (let i = calls.length - 1; i >= 0; i--) if (!results.has(calls[i].b.id)) return calls[i];
+  return null;
+}
+
+/** 0.29.6: how long something runs, "8 s", "2:05", "1:02:05". */
+export function fmtElapsed(ms: number): string {
+  const t = Math.max(0, Math.floor(ms / 1000));
+  if (t < 60) return `${t} s`;
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
 
 /**
  * Stable React keys for folded rows (0.11.0): when older history is prepended, a turn or a tool group can gain items in

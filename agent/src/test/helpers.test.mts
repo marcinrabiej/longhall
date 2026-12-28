@@ -67,6 +67,18 @@ test('/model menu in 2.1.310 (labels with versions, scroll arrow)', () => {
   assert.deepEqual(parseModelMenu(screen).map(x => [x.n, x.label, x.selected]), [[1, 'Default', false], [4, 'Sonnet 5.5', false], [5, 'Haiku 5.5', true], [10, 'Opus 4.8', false]]);
 });
 
+test('0.29.7: /model menu with Opus 5.6 and Sonnet 5.6 (Claude Code 2.1.355)', () => {
+  const screen = `     1.  Default (recommended)  Opus 5.6 · Most capable for ambitious work
+   ❯ 2.  Opus 5.6 ✔             Most capable for ambitious work
+     3.  Sonnet 5.6             Most efficient for everyday tasks
+     4.  Opus 5.5               For complex work and everyday tasks
+   ↓ 5.  Sonnet 5.5             Most efficient for simpler tasks`;
+  const rows = parseModelMenu(screen);
+  assert.deepEqual(rows.map(x => [x.n, x.label, x.selected]), [[1, 'Default', false], [2, 'Opus 5.6', true], [3, 'Sonnet 5.6', false], [4, 'Opus 5.5', false], [5, 'Sonnet 5.5', false]]);
+  // the full id the panel sends ("claude-sonnet-5-6") is compared as "sonnet 5.6": the 5.6 row, not 5.5
+  assert.equal(rows.find(r => r.label.toLowerCase() === 'sonnet 5.6')?.n, 3);
+});
+
 test('parseEffortSlider: the ▲ marker above the level label (/effort slider, 2.1.316)', () => {
   const pad = ' '.repeat(69);
   const scr = (markerAt: number) => [

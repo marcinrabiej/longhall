@@ -196,9 +196,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let tunnel = TunnelState.load(paths.tunnelState)
         let tunnelRunning = services.isRunning(.tunnel)
         let agentRunning = services.isRunning(.agent)
-        PanelProber.probe(port: settings.panelPort) { [weak self] raw in
+        // after a look without an answer, and while the hub answers slowly, wait longer: a late answer is still an answer
+        let patient = panelMisses > 0 || (lastObservation?.panel.isSlow ?? false)
+        PanelProber.probe(port: settings.panelPort, timeout: patient ? PanelProber.patientTimeout : PanelProber.timeout) { [weak self] raw in
             guard let self else { return }
-            // 0.26.25: one failed look while the tunnel is up keeps the last good answer
+            // one failed look while the tunnel is up keeps the last good answer; further looks without an answer: PanelDebounce
             let (panel, misses) = PanelDebounce.effective(raw, previous: self.lastObservation?.panel, misses: self.panelMisses, tunnelState: tunnel?.state)
             if misses == 1 && raw != panel { self.log("panel: one look failed (\(raw)) - waiting for the next before calling it down") }
             self.panelMisses = misses
@@ -225,7 +227,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem?.button?.toolTip = a.overall == .ok ? "Longhall: hub reachable" : "Longhall: \(a.headline)"
         panel?.update(a, since: hubDownSince(a), hubCameBack: prevHub != nil && prevHub != .reachable && a.hub == .reachable)
         // look more often while something is wrong
-        let interval: TimeInterval = a.overall == .ok ? 2 : 1
+        let interval: TimeInterval = (a.overall == .ok || a.overall == .slow) ? 2 : 1
         if timer?.timeInterval != interval {
             timer?.invalidate()
             timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in self?.tick() }
@@ -269,7 +271,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                           "panelPort": self.settings.panelPort]
                 let data = try! JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
                 print(String(decoding: data, as: UTF8.self))
-                exit(a.overall == .ok ? 0 : 3)
+                exit(a.overall == .ok || a.overall == .slow ? 0 : 3)
             }
         }
     }

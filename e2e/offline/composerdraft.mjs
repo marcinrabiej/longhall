@@ -1,6 +1,7 @@
 // Offline panel test of the composer text around a send (0.23.40): a sent message never comes back into the box, also when
 // the user goes to another session in the same moment; a refused one always does, also when its view was closed or
 // opened again meanwhile. Claude Code, Codex and Antigravity; Chromium and WebKit. No hub, no agent.
+// 0.29.9: attached images leave the box with the text and come back with it after a refused send.
 //
 //   cd web && npm run build && cd ../e2e && LONGHALL_PW=/path/to/playwright/index.js node offline/composerdraft.mjs
 import '../../testing/tmpclean.mjs'; // removes the temp dirs this script creates (browser profiles included), on exit
@@ -36,7 +37,7 @@ const sess = (sessionId, name, tool, patch = {}) => ({ sessionId, tool, name, cw
   lastActivity: now(), eventAt: now(), pending: 0, dialog: null, draft: null, recipe: { tool, cwd: '/tmp/e2e', name }, role: null, ...patch });
 const ROLES = [{ name: 'builder', displayName: 'Builder', hasRolePrompt: true, hasAgent: true, skills: [], hasHooks: true, worktree: true, reportMarker: '', defaultPermissionMode: null },
   { name: 'jarl', displayName: 'Jarl', hasRolePrompt: true, hasAgent: true, skills: [], hasHooks: false, worktree: false, reportMarker: '', defaultPermissionMode: null }];
-const FEATURES = ['agy-steer', 'agy-role', 'agy-runtime', 'agy-clear', 'agy-sessions', 'codex-control', 'codex-role', 'codex', 'antigravity', 'tools', 'worker-mcp'];
+const FEATURES = ['codex-images', 'agy-steer', 'agy-role', 'agy-runtime', 'agy-clear', 'agy-sessions', 'codex-control', 'codex-role', 'codex', 'antigravity', 'tools', 'worker-mcp'];
 
 const SEND = { fail: false };
 async function open(browser, start, withJarl = true, agyPatch = {}, patches = {}) {
@@ -58,6 +59,7 @@ async function open(browser, start, withJarl = true, agyPatch = {}, patches = {}
     if (url.pathname === '/api/health') return json(200, { ok: true, version: '0.18.29' });
     if (url.pathname === '/api/settings/coordinator') return json(200, { selection: withJarl ? { machine: M, sessionId: JARL, name: 'jarl', revision: 1, changedAt: now(), changedBy: 'e2e' } : null, canChoose: true });
     if (r.method() !== 'GET' && url.pathname.endsWith('/agy-decision')) { caught.push({ path: url.pathname, body }); return json(409, { error: { code: 'STATE', message: 'the permission dialog changed, closed or was already answered - refresh it' } }); }
+    if (/\/upload$/.test(url.pathname)) { caught.push({ path: url.pathname, body: { mediaType: body?.mediaType, bytes: body?.data?.length } }); return json(200, { ok: true, path: `/tmp/e2e/uploads/${caught.length}.png`, bytes: 1 }); }
     if (/\/send$/.test(url.pathname)) { caught.push({ path: url.pathname, body }); await new Promise(x => setTimeout(x, 1200)); return SEND.fail ? json(409, { error: { code: 'INPUT', message: 'refused in the test' } }) : json(200, { ok: true, sessionId: AGY, turnId: 't', draft: null, steered: false }); }
     if (url.pathname === '/api/desk/active') return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' }); // 0.26.4: panel activity, not a write
     if (r.method() !== 'GET') { caught.push({ path: url.pathname, body }); return json(200, { ok: true, started: true, sessionId: AGY, steered: true }); }
@@ -91,6 +93,16 @@ async function sendAndLeave(page, text, gap, to) {
   await box(page).waitFor(); await box(page).fill(text); await page.waitForTimeout(600);
   await page.evaluate(([h, gap]) => { document.querySelector('[data-testid=send-btn], .send-btn').click(); const leave = () => { location.hash = h; }; if (gap) setTimeout(leave, gap); else leave(); }, [at(to), gap]);
 }
+
+// a 1x1 PNG dropped on the input box
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const dropImage = page => page.evaluate(b64 => {
+  const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const dt = new DataTransfer();
+  dt.items.add(new File([bytes], 'shot.png', { type: 'image/png' }));
+  document.querySelector('.composer').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+}, PNG);
+const attached = page => page.locator('[data-testid=attachments] .att').count();
 
 for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter(([e]) => !process.env.LONGHALL_OFFLINE_BROWSERS || process.env.LONGHALL_OFFLINE_BROWSERS.split(',').includes(e))) {
   const browser = await type.launch({ headless: true });
@@ -128,6 +140,41 @@ for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]].filter
         await page.reload(); assert.equal(await value(page), TEXT, 'and after a reload');
         await ctx.close();
       }
+    });
+  }
+  for (const [tool, sid, state] of [['Claude', CLAUDE, 'idle'], ['Claude during a turn', CLAUDE, 'working'], ['Codex', CODEX, 'idle'], ['Antigravity', AGY, 'working']]) {
+    await step(engine, `${tool}: an attached image leaves the box with the text and is gone after the send`, async () => {
+      SEND.fail = false;
+      const { page, ctx, caught } = await open(browser, at(sid), true, {}, { [sid]: { state } });
+      await box(page).waitFor(); await page.waitForTimeout(300);
+      await dropImage(page);
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid=attachments] .att').length === 1);
+      await box(page).fill('look at this'); await box(page).press('Enter');
+      // the send answers after 1.2 s: the box is empty long before that
+      await page.waitForTimeout(400);
+      assert.equal(await box(page).inputValue(), '', 'text gone at once');
+      assert.equal(await attached(page), 0, 'image gone from the box at once');
+      assert.equal(caught.filter(c => c.path.endsWith('/send')).length, 1, 'the send is still on its way');
+      await page.waitForTimeout(1600);
+      assert.equal(await attached(page), 0, 'and after the acknowledgement');
+      assert.equal(caught.filter(c => c.path.endsWith('/upload')).length, 1);
+      await page.reload(); await box(page).waitFor(); await page.waitForTimeout(600);
+      assert.equal(await attached(page), 0, 'nothing comes back after a reload');
+      await ctx.close();
+    });
+    await step(engine, `${tool}: a refused send puts the image back with the text`, async () => {
+      SEND.fail = true;
+      const { page, ctx } = await open(browser, at(sid), true, {}, { [sid]: { state } });
+      await box(page).waitFor(); await page.waitForTimeout(300);
+      await dropImage(page);
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid=attachments] .att').length === 1);
+      await box(page).fill('look at this'); await box(page).press('Enter');
+      await page.waitForTimeout(400);
+      assert.equal(await attached(page), 0, 'gone while the send runs');
+      await page.waitForTimeout(1600);
+      assert.equal(await box(page).inputValue(), 'look at this', 'text back');
+      assert.equal(await attached(page), 1, 'image back');
+      await ctx.close();
     });
   }
   await step(engine, 'a draft that was not sent stays when the view closes', async () => {

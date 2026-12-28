@@ -144,6 +144,8 @@ test('answer on another model: when it is offered, labels and the request body',
   assert.equal(answerOnModelOffered({ ...base, canSet: false }), false);
   assert.equal(modelLabel('fable'), 'Fable');
   assert.equal(modelLabel('claude-opus-5-5'), 'Opus 5.5');
+  assert.equal(modelLabel('claude-opus-5-6'), 'Opus 5.6');
+  assert.equal(modelLabel('claude-sonnet-5-6[1m]'), 'Sonnet 5.6 1M');
   assert.equal(pendingModelText('opus', 'fable'), 'Opus -> Fable, when you answer');
   assert.equal(answerLabel('fable'), 'Answer on Fable');
   assert.equal(answerLabel(null), 'Send answer');

@@ -34,6 +34,7 @@ import { readSessionFile, previewFile, type FileRoots } from './files.mjs';
 import { listProfiles, findProfile, ensureProfile, claudeConfigDir, DEFAULT_PROFILE, createProfile, renameProfile, removeProfile, profileDrift, type ProfileTool } from './profiles.mjs';
 import { profileLogins, openLogin, toolLogin, signedInProfiles, notSignedInMessage, type LoginDeps } from './profileops.mjs';
 import { ProfileSessionIndex, profileSessionMap, ownProfileRoots } from './profilesessions.mjs';
+import { SessionsDeltaState, RawDeltaState } from './listdelta.mjs';
 import { readCodexImage } from './codex/rollout.mjs';
 import { CodexAdapter, codexConfig } from './codex/adapter.mjs';
 import { LimitsAgent } from './limits/service.mjs';
@@ -46,7 +47,7 @@ import { PROBE_PREFIX } from './limits/tui.mjs';
 import { CallLog, watchLoop } from './calls.mjs';
 import { ensureClaudePrefs, DEFAULT_CLAUDE_PREFS } from './claudeprefs.mjs';
 
-export const AGENT_VERSION = '0.29.5';
+export const AGENT_VERSION = '0.29.9';
 /**
  * Agent protocol version. 1 = 0.9.x (sessions, permissions, routines, usage); 2 = 0.10.0 adds the armory methods
  * (inventory.get, armory.*); 3 = 0.11.0 adds the Codex tool adapter (codex.* methods, `tools` in sessions.list,
@@ -444,7 +445,8 @@ export class Agent {
       case 'roles.overlay.write': return roleCall(() => ({ machine: this.cfg.name, ...writeRoleOverlay(join(configDir(), 'roles'), join(stateDir(), 'armory', 'backups'), p?.role, p?.content, p?.expectHash) }));
       case 'worktree.status': return this.worktreeStatusFor(p);
       case 'worktree.remove': await this.notForTools(p.sessionId, 'worktrees'); return this.worktreeRemove(p);
-      case 'sessions.list': return this.listShared(p);
+      // 0.29.8: `delta: true` (the hub's poll) = only sessions that changed since the answer under `since` (listdelta.mts)
+      case 'sessions.list': { const list = await this.listShared(p); return p?.delta === true ? this.sessionsDelta.answer(list, JSON.stringify([!!p.all, p.tools ?? null]), p.since) : list; }
       case 'sessions.get': {
         const s = await this.resolveRead(p.sessionId); // 0.26.23: live state (the hub's write guard): 1 s, any list key
         if (!p.skills) return s;
@@ -2343,6 +2345,10 @@ export class Agent {
     const common: Partial<HookState> = { cwd: d.cwd, transcriptPath: d.transcript_path, permissionMode: d.permission_mode, pid: pid ?? undefined, model: typeof d.model === 'string' ? d.model : d.model?.id, effort: typeof d.effort === 'string' ? d.effort : d.effort?.level };
     switch (ev) {
       case 'SessionStart': {
+        // 0.29.6: a compaction (source "compact", often in the middle of a turn) shrinks the context of the same process:
+        // the session keeps its state and start time. Before, it became idle until the Stop of that turn, and the panel
+        // showed neither the working marker nor the command in progress.
+        if (d.source === 'compact') { this.setState(sid, { ...common, source: d.source }, ev); return { output: null }; }
         this.setState(sid, { ...common, state: 'idle', source: d.source, startedAt: new Date().toISOString(), ...(d.source === 'clear' ? { clearedAt: new Date().toISOString() } : {}) }, ev);
         // Claude can restore its original appended system prompt even when --resume supplied a new prompt file.
         if (d.source === 'resume' && /^[0-9a-f-]{36}$/i.test(sid)) {
@@ -2781,7 +2787,11 @@ export class Agent {
     return r;
   }
 
-  async usageReport(p: { days?: number; raw?: boolean }) {
+  /** 0.29.8: what the last delta answers of sessions.list and usage.report {raw} sent, per token (listdelta.mts) */
+  private sessionsDelta = new SessionsDeltaState();
+  private rawDelta = new RawDeltaState();
+
+  async usageReport(p: { days?: number; raw?: boolean; delta?: boolean; since?: string }) {
     const days = Math.max(1, Math.min(Number(p.days) || 7, 120)); // 0.7.0: 120 days for the limit week history
     const collect = join(installDir(), 'collect.mjs');
     if (!existsSync(collect)) throw new RpcError(ERR.INTERNAL, `missing ${collect}`);
@@ -2810,6 +2820,8 @@ export class Agent {
       // limit % log from this machine's status line (for calibration in longhall-server); only the owner's account
       const rateLimits: any[] = [];
       for (const l of rateLog.split('\n')) { if (l.trim()) { try { const x = JSON.parse(l); if (!x.profile) rateLimits.push(x); } catch {} } }
+      // 0.29.8: `delta: true` = steps over the answer under `since` (same days), or a full answer with a token (listdelta.mts)
+      if (p.delta === true) return { machine: this.cfg.name, ...this.rawDelta.answer(days, recs, rateLimits, p.since) };
       return { machine: this.cfg.name, days, records: recs, rateLimits };
     }
     const sessions = new Map<string, any>();

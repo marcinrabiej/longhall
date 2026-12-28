@@ -6,7 +6,7 @@ import { unescape } from './crossSession.ts';
 type ToolResultB = Extract<Block, { kind: 'tool_result' }>;
 export type Item =
   | { kind: 'user'; key: string; line: number; text: string; images: { n: number; mediaType: string | null }[]; uploads?: string[]; time: string | null; queued?: boolean; withdrawn?: boolean }
-  | { kind: 'assistant'; key: string; messageId: string; model: string | null; time: string | null; parts: { b: Block; line: number }[] }
+  | { kind: 'assistant'; key: string; messageId: string; model: string | null; time: string | null; parts: { b: Block; line: number; time?: string | null }[] }
   | { kind: 'note'; key: string; text: string; style: 'cmd' | 'pre' | 'plain' | 'error' | 'system' | 'tech'; label?: string; shell?: { output: string | null }; time?: string | null }
   | { kind: 'divider'; key: string; text: string }
   | { kind: 'summary'; key: string; text: string }
@@ -177,7 +177,7 @@ export function buildItems(entries: Entry[], opts: { showTech?: boolean; withdra
         if (b.kind === 'tool_use' && it.parts.some(p => p.b.kind === 'tool_use' && p.b.id === b.id)) continue;
         if (b.kind === 'async_question' && it.parts.some(p => p.b.kind === 'async_question' && p.b.id === b.id)) continue;
         if ((b.kind === 'text' || b.kind === 'thinking') && it.parts.some(p => p.b.kind === b.kind && (p.b as any).text === b.text)) continue;
-        it.parts.push({ b, line: e.line });
+        it.parts.push(b.kind === 'tool_use' ? { b, line: e.line, time: e.timestamp ?? null } : { b, line: e.line });
       }
       continue;
     }

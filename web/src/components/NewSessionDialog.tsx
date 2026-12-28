@@ -329,7 +329,7 @@ export function NewSessionDialog({ machine: m0, dir: d0, onClose }: { machine?: 
       {tool === 'claude' && <>
       <div className="ns-segs">
         <Seg label="Model" value={model} onChange={setModel} testId="ns-model" options={[...MODELS.map(x => ({ v: x, label: x })), { v: '__custom', label: 'other…', title: 'full model name' }]} />
-        {model === '__custom' && <input className="input ns-seg-extra" placeholder="claude-sonnet-5-5" value={customModel} onChange={e => setCustomModel(e.target.value)} autoFocus />}
+        {model === '__custom' && <input className="input ns-seg-extra" placeholder="claude-sonnet-5-6" value={customModel} onChange={e => setCustomModel(e.target.value)} autoFocus />}
         <Seg label="Effort" value={effort} onChange={setEffort} testId="ns-effort" options={EFFORTS.map(x => ({ v: x, label: x }))} />
         <Seg label="Mode" value={mode} onChange={setMode} testId="ns-mode" options={MODES.map(x => ({ v: x, label: MODE_SHORT[x] || x, title: MODE_LABEL[x] }))} />
       </div>

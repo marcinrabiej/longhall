@@ -144,6 +144,16 @@ test('USD: price list, dated alias, unknown model, fast mode, long context', () 
   assert.ok(Math.abs(computeUSD({ ...h, cr: 200000 }, weights)! - 5 * (1000 * 0.1 + 200000 * 0.01 + 1000 * 0.5) / 1e6) < 1e-12);
 });
 
+test('0.29.7: Opus 5.6 and Sonnet 5.6 have a model factor and a price (not the default factor 1.0, not null)', () => {
+  const m = { in: 1e6, cw5: 1e6, cw1h: 1e6, cr: 1e6, out: 1e6 };
+  assert.ok(Math.abs(computeUSD({ ...m, model: 'claude-opus-5-6' }, weights)! - (4 + 5 + 8 + 0.2 + 20)) < 1e-9);
+  assert.ok(Math.abs(computeUSD({ ...m, model: 'claude-opus-5-6[1m]', speed: 'fast' }, weights)! - 2 * 37.2) < 1e-9);
+  assert.ok(Math.abs(computeUSD({ ...m, model: 'claude-sonnet-5-6' }, weights)! - (2 + 2.5 + 4 + 0.1 + 10)) < 1e-9);
+  const t = { in: 1000, cw5: 0, cw1h: 0, cr: 0, out: 0 };
+  assert.equal(computeLU({ ...t, model: 'claude-opus-5-6' }, weights), computeLU({ ...t, model: 'claude-opus-5-5' }, weights));
+  assert.ok(Math.abs(computeLU({ ...t, model: 'claude-sonnet-5-6' }, weights) - 400) < 1e-9);
+});
+
 test('cron: fields, day-of-week 7 = Sunday, tick in the Europe/Warsaw zone', () => {
   const c = parseCron('7,37 * * * *');
   assert.deepEqual([...c.minute], [7, 37]);

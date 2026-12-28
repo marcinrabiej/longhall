@@ -9,6 +9,7 @@ import { AgentConnection, AgentError, ConnOpts } from './agentconn.mjs';
 import type { MachineDef, ServerConfig } from './config.mjs';
 import type { Db } from './db.mjs';
 import { buildDirs, MachineNode, type SessionNode } from './tree.mjs';
+import { machineDelta, nodeOfBase, sameDirs, wireBase, type WireBase } from '../../shared/treedelta.mjs';
 
 export class HttpError extends Error {
   constructor(public status: number, public code: string, message: string, public data?: any) { super(message); }
@@ -217,6 +218,8 @@ export interface MachineState {
   refreshAgain: boolean;
   /** 0.17.1: Claude Code login on the machine (ClaudeAuthService) */
   claudeAuth?: ClaudeAuthView | null;
+  /** 0.29.8: token of the last applied sessions.list delta answer and the JSON of each listed session under it */
+  sessDelta?: { token: string; json: Map<string, string> } | null;
 }
 
 /** service: a call from a service token (dispatcher) - stricter guard; by default derived from the "service:" actor prefix. */
@@ -284,6 +287,7 @@ export class Hub extends EventEmitter {
 
   private async onOnline(m: MachineState, info: any) {
     this.db.machineSeen(m.def.name, info);
+    m.sessDelta = null; // 0.29.8: a new connection (maybe a restarted agent) starts with a full list
     try { await this.refresh(m.def.name, true); } catch {}
     this.emit('online', m.def.name);
     // resume transcript subscriptions from the last seen line
@@ -304,7 +308,7 @@ export class Hub extends EventEmitter {
           const needDirs = withDirs || Date.now() - m.dirsAt > 60e3;
           // tools: older agents ignore it and list Claude Code sessions only
           const [sessions, perms, dirs] = await Promise.all([
-            m.conn.call('sessions.list', { tools: ['claude', 'codex', 'antigravity'] }),
+            this.listSessions(m),
             m.conn.call('permissions.list', {}),
             needDirs ? m.conn.call('dirs.list', {}) : Promise.resolve(null),
           ]);
@@ -322,6 +326,39 @@ export class Hub extends EventEmitter {
       } finally { m.refreshing = null; }
     })();
     return m.refreshing;
+  }
+
+  /**
+   * 0.29.8: the poll's sessions.list as changes only: `{delta, token, ids, changed}` (agent/src/listdelta.mts) is rebuilt
+   * into the full list in `ids` order. Every entry is a fresh object (changed ones as received, unchanged ones parsed
+   * from the JSON kept under the token), as with a full answer. An old agent ignores `delta` and sends the array. An id
+   * the hub does not hold (it lost the token's state) asks once more without `since`; a failed call keeps the token.
+   */
+  private async listSessions(m: MachineState): Promise<any[]> {
+    const ask = async (since: string | null): Promise<any[] | null> => {
+      const r: any = await m.conn.call('sessions.list', { tools: ['claude', 'codex', 'antigravity'], delta: true, ...(since ? { since } : {}) });
+      if (Array.isArray(r)) { m.sessDelta = null; return r; }
+      if (!r || r.delta !== true || !Array.isArray(r.ids) || typeof r.token !== 'string') throw new Error('sessions.list: unexpected answer');
+      const prev = since && m.sessDelta?.token === since ? m.sessDelta.json : null;
+      const changed = r.changed && typeof r.changed === 'object' ? r.changed : {};
+      const json = new Map<string, string>();
+      const list: any[] = [];
+      for (const id of r.ids) {
+        if (Object.prototype.hasOwnProperty.call(changed, id)) { json.set(id, JSON.stringify(changed[id])); list.push(changed[id]); continue; }
+        const j = prev?.get(id);
+        if (j === undefined) return null;
+        json.set(id, j); list.push(JSON.parse(j));
+      }
+      m.sessDelta = { token: r.token, json };
+      return list;
+    };
+    const since = m.sessDelta?.token ?? null;
+    const list = await ask(since);
+    if (list) return list;
+    m.sessDelta = null;
+    const full = await ask(null);
+    if (!full) throw new Error('sessions.list: delta answer without the sessions it names');
+    return full;
   }
 
   /** 0.23.32: sessions that finished and were not opened since (server/src/unseen.mts). */
@@ -426,12 +463,44 @@ export class Hub extends EventEmitter {
 
   tree(): MachineNode[] { return [...this.machines.values()].map(m => this.machineNode(m)); }
 
+  /** 0.29.8: per machine the revision and base of the last node that went on the wire (deltas for the panel WebSocket);
+   * keyed by the state object, so a removed and re-added machine starts without a base. Revisions are hub-wide. */
+  private wire = new WeakMap<MachineState, { rev: number; base: WireBase }>();
+  private wireSeq = 0;
+
   private emitMachine(m: MachineState, force = false) {
     const node = this.machineNode(m);
     const j = JSON.stringify(node, (k, v) => (k === 'since' || k === 'sessionsAt' ? undefined : v));
     if (!force && j === m.snapshotJson) return;
     m.snapshotJson = j;
-    this.emit('event', { type: 'machine', machine: node });
+    // 0.29.8: the delta is computed once per emit; listeners keep reading the full node, the WebSocket fan-out picks
+    // per socket between the delta and the full node (ev.wire)
+    const w = this.wire.get(m);
+    const { delta, next } = machineDelta(w?.base ?? null, node, w?.rev ?? 0, ++this.wireSeq);
+    this.wire.set(m, { rev: delta.rev, base: next });
+    this.emit('event', { type: 'machine', machine: node, wire: delta });
+  }
+
+  /** 0.29.8: the tree for a WebSocket hello, with the revision a client holding it is at per machine (null: the fresh
+   * node differs from the last one emitted - the next frame to that client is the full node). */
+  wireTree(): { tree: MachineNode[]; revs: Record<string, number | null> } {
+    const tree: MachineNode[] = [], revs: Record<string, number | null> = {};
+    for (const m of this.machines.values()) {
+      const node = this.machineNode(m), w = this.wire.get(m);
+      tree.push(node);
+      revs[node.name] = w && sameDirs(w.base, wireBase(node)) ? w.rev : null;
+    }
+    return { tree, revs };
+  }
+
+  /** 0.29.8: the node of the current wire revision (resync of a client that cannot apply a delta); a machine never
+   * emitted gets its base now. */
+  wireNode(name: string): { machine: MachineNode; rev: number } | null {
+    const m = this.machines.get(name);
+    if (!m) return null;
+    let w = this.wire.get(m);
+    if (!w) { w = { rev: ++this.wireSeq, base: wireBase(this.machineNode(m)) }; this.wire.set(m, w); }
+    return { machine: nodeOfBase(w.base), rev: w.rev };
   }
 
   private refreshSoon(m: MachineState) {
